@@ -1448,6 +1448,7 @@ extension AetherEngine {
                     replacementURL: url)
             }
         }
+        session.audioLossSpacing = liveAudioLossSpacing
         session.onLiveSourceReset = { [weak self, weak session] in
             Task { @MainActor in
                 // Stale session (superseded by a zap) must not retune the current channel.

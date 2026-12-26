@@ -443,6 +443,7 @@ extension HLSVideoEngine {
                 category: .session
             )
             restartLock.withLock { liveSourceRequiresNegotiation = true }
+            audioLossSpacing.noteAsked()
             onLiveSourceReset?()
             return
         case .segmentStall:

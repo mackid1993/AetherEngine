@@ -758,6 +758,8 @@ final class HLSSegmentProducer: @unchecked Sendable {
     /// AE#996: the source is a segmented live stream (HLS ingest) whose clock may legitimately
     /// restart at an announced discontinuity. Set by the session before `start()`.
     var sourceAnnouncesDiscontinuities = false
+    /// When this session may give itself back over lost sound. Set by the engine before the start.
+    var audioLossSpacing = LiveAudioLossSpacing()
 
     /// AE#996 audio follow, pump thread only. Video source ticks since the bound audio stream last
     /// delivered a packet, whether a video seam (rebase or program switch) has passed since then,
@@ -4495,7 +4497,8 @@ final class HLSSegmentProducer: @unchecked Sendable {
                            Self.audioLostDecision(boundDelivered: audioBoundDelivered,
                                                   boundBehindClockStep: audioBoundBehindClockStep,
                                                   boundSilentSeconds: silentSeconds,
-                                                  otherAudioPackets: audioPacketsSinceBoundLast) {
+                                                  otherAudioPackets: audioPacketsSinceBoundLast),
+                           audioLossSpacing.mayAsk() {
                             EngineLog.emit(
                                 "[HLSSegmentProducer] bound audio stream \(audio.sourceStreamIndex) silent for "
                                 + "\(String(format: "%.2f", silentSeconds))s while stream \(pktStreamIdx) delivers "
@@ -4971,11 +4974,11 @@ final class HLSSegmentProducer: @unchecked Sendable {
                     }
                     lastVideoSourceDts = packet.pointee.dts
                     if isLive, let keyframe = keyframePayload(packet) {
-                        // A clock restart that began on another picture is decided here.
-                        if clockRestartCheck.isAwaitingKeyframe,
-                           clockRestartCheck.verdict(forKeyframe: keyframe) == .replay {
+                        // A clock restart that began on another picture is decided here, and one that
+                        // began with media from before the join.
+                        if clockRestartCheck.repeatsPlayedMedia(keyframe: keyframe) {
                             logAxisReset(stream: "video", newDts: packet.pointee.dts,
-                                         firstSeenDts: firstSeenVideoSourceDts, jump: "(at the next keyframe)")
+                                         firstSeenDts: firstSeenVideoSourceDts, jump: "(at a later keyframe)")
                             exitReason = .sourceReplay
                             break readLoop
                         }
