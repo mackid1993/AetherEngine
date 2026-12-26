@@ -1564,6 +1564,9 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
     /// transcode respawn (re-serves from byte 0 on re-GET, invisible at byte level).
     /// Demux-thread-only (AVIO callback executes synchronously inside av_read_frame).
     private(set) var lastUnplannedReconnectAt: Date?
+    /// When a live source's connection was last replaced, for whatever reason: the source ended it, it broke, or
+    /// this reader did. The new one starts where the source likes, often in the past. Demux-thread-only.
+    private(set) var liveConnectionReplacedAt: Date?
 
     /// Seekable-path per-chunk Range-request budget (seconds) and retry passes.
     /// Defaults preserve the historical playback/probe behaviour; still extraction
@@ -3037,6 +3040,7 @@ final class AVIOReader: AVIOProvider, @unchecked Sendable {
         // slow read that sinks its time into reconnecting names it as `connect=` instead of `unaccounted=`.
         func timedReconnect(seek: Bool, at offset: Int64) {
             diag.recordReconnect()
+            if isLive { liveConnectionReplacedAt = Date() }
             let connectStart = DispatchTime.now()
             if seek { seekReconnect(at: offset) } else { startPersistentConnection(at: offset) }
             diag.recordConnect(ms: msSince(connectStart))
