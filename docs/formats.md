@@ -2807,6 +2807,18 @@ Measured through `aetherctl play --live` on a live-paced synthetic channel, medi
 
 Measured with `aetherctl play --live` on a synthetic channel shaped like the report (HEVC Main 10 720p59.94, two AC-4 tracks, one caption track whose first packet comes before the first picture), paced at 7.3 Mbit/s. Before, the analysis had not finished after 40 s and 36 MB. After, it took 366 ms and 329 KB, and the session played.
 
+### A live channel made of files played back to back
+
+Some channels are a list of files that an origin plays one after the other into one continuous MPEG-TS connection. Every file brings its own clock and its own audio tracks. What the engine does at each change:
+
+- **The clock restarts near zero.** Both paths keep one continuous timeline and neither reopens the source for it. See [the native path](architecture-native.md#a-live-mpeg-ts-clock-that-starts-again-from-zero) and [the software fold](architecture-software.md#timestamp-jumps-the-discontinuity-fold).
+- **The sound of a file can end before its picture.** Sound and picture still land on one offset after the change.
+- **A track of the same format replaces the played one that is gone,** in place. Two tracks that both carry on are left alone, whatever their languages.
+- **A track in another format, or none the session holds,** ends in `liveSourceReset` ([the retune request](api.md#live-the-retune-request)) instead of a session that plays on without sound.
+- **A reconnect** that sends seconds again which were already played is removed packet by packet, also right after a file change and also with a bridged audio track ([exact overlap](architecture-native.md#exact-overlap-after-a-live-source-reconnect)).
+
+`aetherctl play --live --host-calls retune <url>` plays such a channel the way a host does.
+
 ### Live AC-3 that changes layout
 
 Some channels carry AC-3 2.0 during ads and 5.1 during the programme on the same PID. The fMP4 `dac3` / `dec3` box (the audio track's configuration) is written once per init segment, from one parsed frame.

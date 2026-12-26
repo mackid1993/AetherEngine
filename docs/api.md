@@ -250,6 +250,7 @@ Left unsubscribed, a channel stops while the engine still reports a session. Fro
 
 - the engine's bounded recovery round cannot continue acquiring the source, for example after a changed track layout, or ordinary source loss that used up in-engine recovery
 - the stalled consumer asks for the source to be acquired again
+- the audio stream a live session plays ended, or changed its codec, and the sound is now on a stream the session cannot take in place ([formats.md › A live channel made of files](formats.md#a-live-channel-made-of-files-played-back-to-back))
 - verified replay cannot reach new media (by default; see [exhausted verified replay](#live-exhausted-verified-replay) for the opt-in alternative)
 - a live HLS ingest reaches an fMP4 init section (`EXT-X-MAP`) whose bytes changed and the session cannot continue in place: a changed video configuration, a demuxed audio rendition, or the software route ([formats.md › fMP4 segments](formats.md#fmp4-segments-ext-x-map))
 

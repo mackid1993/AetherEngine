@@ -115,7 +115,15 @@ extension HLSSegmentProducer {
                 forwardUnverifiedDamagedBoundary()
             }
         }
-        liveReplayGuard.reset()
+        // A segmented source may restart its clock at every discontinuity it announces, and the same
+        // creative with the same timestamps is not a replay (AE#996). A continuous transport stream
+        // restarts it for the next file of a channel, and a connection rebuilt right after that sends
+        // the end of the old file again, which only the history from before the seam can recognise.
+        if sourceAnnouncesDiscontinuities {
+            liveReplayGuard.reset()
+        } else {
+            liveReplayGuard.crossSeam()
+        }
     }
 
     func freeReplayPackets() {
@@ -131,11 +139,18 @@ extension HLSSegmentProducer {
         noCutWatchdog?.setReplayChecking(false, at: Date())
     }
 
+    /// Whether the exact-packet history reads a session's packets at all.
+    static func replayGuardReads(isLive: Bool, hasSideAudioDemuxer: Bool) -> Bool {
+        isLive && !hasSideAudioDemuxer
+    }
+
     func liveReplaySample(packet: UnsafeMutablePointer<AVPacket>, origin: PacketOrigin)
         -> LiveReplaySample? {
-        // Only the single-demuxer stream-copy path has one source timeline for both tracks.
-        // Side audio and bridged audio have independent clocks; the existing rebase owns them.
-        guard isLive, sideAudioDemuxer == nil, audioConfig?.bridge == nil,
+        // Only a single demuxer has one source timeline for both tracks. Side audio has a clock of
+        // its own, and the existing rebase owns it. A bridged track is read from the same demuxer as
+        // the picture: its source packets carry the source's timestamps whatever the bridge makes
+        // of them, and a replay that is dropped here never reaches the bridge.
+        guard Self.replayGuardReads(isLive: isLive, hasSideAudioDemuxer: sideAudioDemuxer != nil),
               packet.pointee.dts != Int64.min, packet.pointee.pts != Int64.min,
               packet.pointee.size > 0, let bytes = packet.pointee.data else { return nil }
         let stream: LivePacketReplayGuard.Stream
