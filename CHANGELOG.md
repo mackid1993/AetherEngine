@@ -127,6 +127,11 @@ The next release is a major (8.0.0), because an app that lists FFmpegBuild itsel
   without a DVR window flushed its decoders at every folded jump of the picture, also where the program simply carried
   on under a clock that stepped a few seconds. The picture then stood still until the next keyframe. The decoders are
   now flushed at a short jump only where media was lost.
+- **A backward clock step under silence or a steady tone no longer stalls a software live session.** When the step
+  was a whole number of audio frames, the sound behind it equalled the sound before it bit for bit, at the same
+  timestamps. The replay guard read that as the source sending itself again and held every packet while it waited for
+  the picture to match, which new pictures never do. The session stood still for minutes. The guard now ends such a
+  scan once the picture has run on with nothing repeated.
 
 ## [7.87.0] - 2026-12-26
 
