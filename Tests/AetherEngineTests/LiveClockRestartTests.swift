@@ -175,15 +175,25 @@ struct LiveClockRestartTests {
         #expect(!HLSSegmentProducer.audioStreamsShareFormat(bound, aac, comparingBitRate: false))
     }
 
-    @Test("a stream followed seconds into the new file is placed by where its sound began")
-    func followedStreamKeepsItsPlace() {
-        // The new file's sound began at 1.46 s on its clock, which the seam put at 32.157 s of output.
-        let firstSinceSeam: Int64 = 8_589_934_592 + 131_588
-        let seamOut: Int64 = 2_894_140
-        let shift = HLSSegmentProducer.seamDerivedAudioShift(audioBoundarySrcDts: firstSinceSeam, seamOutAudioTb: seamOut)
-        // The packet the track is followed on comes 2.88 s of sound later, and lands that much later.
-        let followedOn = firstSinceSeam + 259_200
-        #expect(followedOn - shift == seamOut + 259_200)
+    @Test("sound that starts seconds into the new file keeps its place against the picture")
+    func lateSoundKeepsItsPlace() {
+        let tb = AVRational(num: 1, den: 90_000)
+        // The picture restarted at 1.48 s of the new clock and is 12 s in; the seam put it at 40 s of output.
+        let videoShift: Int64 = 8_589_934_592 + 133_200 - 3_600_000
+        let lastVideo: Int64 = 8_589_934_592 + 133_200 + 1_080_000
+        // The sound of the new file starts at 11.38 s: silent until then, or a stream followed late.
+        let firstSound: Int64 = 8_589_934_592 + 1_024_200
+        let shift = HLSSegmentProducer.sharedClockAudioShift(
+            audioDts: firstSound, videoShift: videoShift, lastVideoSourceDts: lastVideo,
+            videoTimeBase: tb, audioTimeBase: tb, toleranceSeconds: 10)
+        #expect(shift == videoShift)
+        // On the seam itself that packet would play 9.9 s before the picture it belongs to.
+        #expect(HLSSegmentProducer.seamDerivedAudioShift(audioBoundarySrcDts: firstSound, seamOutAudioTb: 3_600_000)
+                - videoShift == 891_000)
+        // An audio packet that is across a seam the picture has not reached is not on its clock yet.
+        #expect(HLSSegmentProducer.sharedClockAudioShift(
+            audioDts: firstSound, videoShift: 117_564_919, lastVideoSourceDts: 120_984_585,
+            videoTimeBase: tb, audioTimeBase: tb, toleranceSeconds: 10) == nil)
     }
 
     @Test("a stream-copied track also needs the same bit rate, a bridged one does not")

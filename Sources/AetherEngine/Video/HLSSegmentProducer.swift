@@ -373,6 +373,39 @@ final class HLSSegmentProducer: @unchecked Sendable {
         SourceTimestampBounds.difference(audioBoundarySrcDts, seamOutAudioTb)
     }
 
+    /// The video shift in the audio time base, when it puts an audio packet next to the picture.
+    ///
+    /// One transport stream stamps picture and sound from one clock, so across a seam the sound moves
+    /// by what the picture moved by. Snapping the first audio packet after the seam onto the seam
+    /// (`seamDerivedAudioShift`) assumes that packet belongs there. On a channel made of files it
+    /// may not: a track that is silent for the first seconds of the new file, or one the producer
+    /// follows a few seconds in, was pulled ahead of the picture by exactly that wait, for the rest
+    /// of the session. nil when the packet would land `toleranceSeconds` or more from the last
+    /// picture: the video has not crossed this seam yet, or the stream has a clock of its own.
+    static func sharedClockAudioShift(
+        audioDts: Int64, videoShift: Int64, lastVideoSourceDts: Int64,
+        videoTimeBase: AVRational, audioTimeBase: AVRational, toleranceSeconds: Double
+    ) -> Int64? {
+        guard videoShift != Int64.min, lastVideoSourceDts != Int64.min, audioDts != Int64.min,
+              audioTimeBase.num > 0, audioTimeBase.den > 0 else { return nil }
+        let shift = av_rescale_q(videoShift, videoTimeBase, audioTimeBase)
+        let picture = av_rescale_q(SourceTimestampBounds.difference(lastVideoSourceDts, videoShift),
+                                   videoTimeBase, audioTimeBase)
+        let sound = SourceTimestampBounds.difference(audioDts, shift)
+        let tolerance = Int64(toleranceSeconds * Double(audioTimeBase.den) / Double(audioTimeBase.num))
+        return abs(SourceTimestampBounds.difference(sound, picture)) < tolerance ? shift : nil
+    }
+
+    /// `sharedClockAudioShift` for this session: a live source that does not announce its
+    /// discontinuities, with picture and sound read by one demuxer.
+    private func sharedClockAudioShift(audioDts: Int64, audio: AudioConfig) -> Int64? {
+        guard isLive, !sourceAnnouncesDiscontinuities, sideAudioDemuxer == nil else { return nil }
+        return Self.sharedClockAudioShift(
+            audioDts: audioDts, videoShift: videoShiftPts, lastVideoSourceDts: lastVideoSourceDts,
+            videoTimeBase: sourceVideoTimeBase, audioTimeBase: audio.sourceTimeBase,
+            toleranceSeconds: Self.discontinuityThresholdSeconds)
+    }
+
     /// The shift a stream-copy audio rebase applies once a candidate (seam- or video-derived) is known.
     /// The candidate stands unless it would put the boundary packet more than 0.5 s before the last
     /// output, which reads as an implausible reset: then audio re-anchors one tick past that output
@@ -724,13 +757,6 @@ final class HLSSegmentProducer: @unchecked Sendable {
     /// delivered since its last one.
     private var audioBoundDelivered = false
     private var audioPacketsSinceBoundLast = 0
-    /// The first dts each other audio stream delivered since the last video seam, and that seam's
-    /// output time in the audio time base. A stream that is followed some seconds into the new
-    /// programme began there with that packet, so it is placed by it and not by the packet it is
-    /// followed on, which would move the sound ahead of the picture by the wait.
-    private var audioFirstDtsSinceVideoSeam: [Int32: Int64] = [:]
-    private var lastVideoSeamOutAudioTb: Int64?
-    private var audioFollowBoundarySrcDts: Int64?
     /// Languages by stream, read once per stream for the follow decision. Empty when untagged.
     private var audioFollowLanguages: [Int32: String] = [:]
     /// The stream index this producer was configured with. A reopen compares this, not the
@@ -2354,7 +2380,6 @@ final class HLSSegmentProducer: @unchecked Sendable {
             + "bound stream silent for \(silent)s, seam=\(seam) packets=\(packets) returning=\(returning)",
             category: .session)
         audioFollowPreviouslyBound.insert(audio.sourceStreamIndex)
-        audioFollowBoundarySrcDts = seam ? audioFirstDtsSinceVideoSeam[candidate] : nil
         audioConfig?.sourceStreamIndex = candidate
         lastGenuineAudioSourceDts = Int64.min
         audioPacketsSinceGenuineDts = 0
@@ -4291,10 +4316,6 @@ final class HLSSegmentProducer: @unchecked Sendable {
                    pktStreamIdx != videoStreamIndex,
                    pktStreamIdx != audio.sourceStreamIndex,
                    demuxer.isAudioStream(pktStreamIdx) {
-                    if audioFollowSeamSinceBound, packet.pointee.dts != Int64.min,
-                       audioFirstDtsSinceVideoSeam[pktStreamIdx] == nil {
-                        audioFirstDtsSinceVideoSeam[pktStreamIdx] = packet.pointee.dts
-                    }
                     considerAudioFollow(packet, candidate: pktStreamIdx, audio: audio)
                     // Still not the bound stream after the follow had its say: the sound is on a
                     // stream the track cannot take in place. Do not play on silent.
@@ -4509,7 +4530,6 @@ final class HLSSegmentProducer: @unchecked Sendable {
                         videoShiftPts = newShift
                         noCutWatchdog?.noteVideoSeam()
                         audioFollowSeamSinceBound = true
-                        audioFirstDtsSinceVideoSeam.removeAll(keepingCapacity: true)
                         lastVideoSourceDts = packet.pointee.dts - 1  // dts-1 so monotonic gate is a no-op for this packet
                         // Re-anchor leading-B-frame gate to the new program (otherwise every reset-timeline packet drops).
                         if packet.pointee.pts != Int64.min {
@@ -4533,7 +4553,6 @@ final class HLSSegmentProducer: @unchecked Sendable {
                                 sourceVideoTimeBase,
                                 audio.sourceTimeBase
                             )
-                            lastVideoSeamOutAudioTb = seamOutAudioTb
                             if let prior = lastIndependentAudioRebase,
                                Date().timeIntervalSince(prior.at) < Self.rebasePairingWindowSeconds {
                                 // Audio crossed first; re-derive shift from recorded boundary srcDts at next audio packet.
@@ -4583,23 +4602,18 @@ final class HLSSegmentProducer: @unchecked Sendable {
                             packet.pointee.dts, SourceTimestampBounds.sum(lastOutputDts, max(audioFallbackDurationPts, 1)))
                         var newShift = measuredShift
                         var inherited = false
-                        // A stream the track followed after the seam began with its first packet since
-                        // the seam, whenever the follow came, so that packet is the boundary.
-                        let followedBoundary = audioFollowBoundarySrcDts
-                        audioFollowBoundarySrcDts = nil
-                        var pairedSeamOut: Int64?
-                        if followedBoundary != nil, let seamOut = lastVideoSeamOutAudioTb {
-                            pairedSeamOut = seamOut
+                        var videoDerivedShift: Int64?
+                        if let shared = sharedClockAudioShift(audioDts: packet.pointee.dts, audio: audio) {
+                            videoDerivedShift = shared
                         } else if let p = pendingAudioInheritSeamOut,
                                   Date().timeIntervalSince(p.at) < Self.rebasePairingWindowSeconds {
-                            pairedSeamOut = p.seamOutAudioTb
-                        }
-                        if let seamOutAudioTb = pairedSeamOut {
                             // Snap audio onto video timeline via seam-derived shift to absorb differing source bases (amux ads).
-                            let candidate = Self.seamDerivedAudioShift(
-                                audioBoundarySrcDts: followedBoundary ?? packet.pointee.dts,
-                                seamOutAudioTb: seamOutAudioTb
+                            videoDerivedShift = Self.seamDerivedAudioShift(
+                                audioBoundarySrcDts: packet.pointee.dts,
+                                seamOutAudioTb: p.seamOutAudioTb
                             )
+                        }
+                        if let candidate = videoDerivedShift {
                             if let bridge = audio.bridge {
                                 // Bridge: free-running encoder restamps continuously; jump its timeline by the residual gap.
                                 let driftTicks = SourceTimestampBounds.difference(measuredShift, candidate)
@@ -4650,10 +4664,11 @@ final class HLSSegmentProducer: @unchecked Sendable {
                     } else if let override_ = pendingAudioShiftOverride {
                         // Video rebase arrived after audio rebased independently; correct toward video-derived value.
                         pendingAudioShiftOverride = nil
-                        let derivedShift = Self.seamDerivedAudioShift(
-                            audioBoundarySrcDts: override_.boundarySrcDts,
-                            seamOutAudioTb: override_.seamOutAudioTb
-                        )
+                        let derivedShift = sharedClockAudioShift(audioDts: packet.pointee.dts, audio: audio)
+                            ?? Self.seamDerivedAudioShift(
+                                audioBoundarySrcDts: override_.boundarySrcDts,
+                                seamOutAudioTb: override_.seamOutAudioTb
+                            )
                         if Date().timeIntervalSince(override_.at) < Self.rebasePairingWindowSeconds {
                             if let bridge = audio.bridge {
                                 // Bridge: residual between applied and video-derived shift becomes an encoder-timeline jump.

@@ -657,6 +657,7 @@ Live sources, and VOD sources that cannot seek, jump their timestamps at program
 - When the second stream reaches a jump the first one already crossed, it takes over that stream's offset exactly, so a splice keeps the two in sync to the tick. The test is closeness: its own estimate within 1 s of the other stream's offset.
 - **A stream that stopped early before the jump.** Files played back to back often end their sound a little before their picture. The audio's estimate then misses the other stream's offset by more than the tolerance, and sound and picture used to land that far apart for the rest of the session. A packet that reads within `sharedAxisSeconds` of another stream's latest raw time is on the same raw clock as that stream again, so it takes that stream's offset.
 - **Audio tracks the DVR ring only stores** (AE#1100) find their own jumps too, under `.alternate(streamIndex)`. They used to take the played track's offset. When a stored track crossed a clock restart before the played one, its packet landed 2^33 ticks ahead in the ring, the ring's newest time moved there for good, and everything real was evicted as too old (`DVR eviction recovery` within milliseconds of the first `PTS discontinuity`).
+- A stored track is not behind the replay guard, so a reconnect that sends seconds again steps it back alone and gives it an offset of its own. Once it reads within `sharedAxisSeconds` of the picture's raw time again, it takes the picture's offset back.
 - Each jump logs one `[SWHost] PTS discontinuity #n (reader|demux, video|audio|stored audio N)` line, capped at 40 per session. `(adopted from the other stream)` marks a stream that took another one's offset.
 - The live read-ahead measures its reservoir on raw timestamps, upstream of the fold. A distance past any fill it could have built (forward window + 10 s) counts as a jump, not as a full reservoir, so a spike no longer parks the producer. The VOD cache keeps the old reading, because a cached seek back legitimately leaves more stored than the window.
 
@@ -669,6 +670,7 @@ The next file of a channel made of files can leave the played audio track out, o
 - The played stream counts as gone after `LiveAudioWatch.silenceSeconds` of video without a packet of it, while another audio stream delivers.
 - The reader runs ahead of the picture, so the engine acts when the playhead reaches that point. A stream that comes back before then calls it off.
 - A stream the DVR ring stores takes over in place through `selectAudioTrack`, the same language first, then the same codec and channel count.
+- The loop without a ring asks the demuxer for a packet's stream type through `stream(at:)`, which does not wait: the read-ahead thread holds the demuxer through every pause of the source, and waiting there starved the picture.
 - With no such stream, or when the played stream changed its codec, the engine publishes `liveSourceReset` and the host's fresh load probes the source as it is by then. Before, the session went on without sound.
 
 ### Software live replay admission and recovery

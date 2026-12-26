@@ -90,6 +90,12 @@ struct LiveTimelineFold: Sendable {
         let delta = rawSeconds - track.previousRaw
         guard abs(delta) >= Self.thresholdSeconds else {
             if delta > 0 { track.interval = delta }
+            // A stored track is not behind the replay guard, so a reconnect that sends seconds again
+            // steps it back alone. Reading next to the picture again, it is on the picture's clock.
+            if case .alternate = stream, let reference = tracks[.video] ?? tracks[.audio],
+               abs(rawSeconds - reference.previousRaw) < Self.sharedAxisSeconds {
+                track.offset = reference.offset
+            }
             return nil
         }
         let expected = track.previousRaw + track.interval

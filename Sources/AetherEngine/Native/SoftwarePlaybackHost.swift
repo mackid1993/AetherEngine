@@ -4161,7 +4161,8 @@ final class SoftwarePlaybackHost {
                 if watchedAudioCodec == AV_CODEC_ID_NONE { watchedAudioCodec = codec }
                 watchEvent = codec == watchedAudioCodec ? audioWatch.played() : audioWatch.playedFormatChanged()
             } else if playedStream >= 0,
-                      streamIdx == audioStreamIndex || alternateAudioTb != nil || demuxer.isAudioStream(streamIdx) {
+                      streamIdx == audioStreamIndex || alternateAudioTb != nil
+                        || demuxer.stream(at: streamIdx)?.pointee.codecpar.pointee.codec_type == AVMEDIA_TYPE_AUDIO {
                 audioWatch.other(streamIdx)
             }
             if let watchEvent { onAudioWatch(watchEvent) }
@@ -5490,7 +5491,9 @@ final class SoftwarePlaybackHost {
                     let codec = demuxer.stream(at: streamIdx)?.pointee.codecpar.pointee.codec_id ?? AV_CODEC_ID_NONE
                     if watchedAudioCodec == AV_CODEC_ID_NONE { watchedAudioCodec = codec }
                     watchEvent = codec == watchedAudioCodec ? audioWatch.played() : audioWatch.playedFormatChanged()
-                } else if demuxer.isAudioStream(streamIdx) {
+                } else if demuxer.stream(at: streamIdx)?.pointee.codecpar.pointee.codec_type == AVMEDIA_TYPE_AUDIO {
+                    // `stream(at:)` and not `isAudioStream`: that one waits for the demuxer, which the
+                    // read-ahead holds through every pause of the source.
                     audioWatch.other(streamIdx)
                 }
                 if let watchEvent { onAudioWatch(watchEvent) }

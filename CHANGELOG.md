@@ -62,6 +62,27 @@ the public-API contract.
 
 ### Fixed
 
+- **A live channel made of files played back to back keeps its sound and its buffer.** Such a channel is one continuous
+  MPEG-TS connection on which every file starts its own clock and brings its own audio tracks. The engine only looked
+  after the audio track it picked at open:
+  - When the next file left that track out, the session went on without sound until the viewer left the channel. The
+    native path now moves the track to another stream of the same format in place, bridged tracks included. The
+    software path moves to a stream its DVR ring stores, and without one it publishes `liveSourceReset`.
+  - With a DVR window, an audio track that was only stored crossed the clock restart on the played track's offset. Its
+    packets landed 26.5 hours ahead in the ring, and everything real was evicted again and again (`DVR eviction
+    recovery`, `live source underrun`). The same happened when libavformat ended its wrap correction minutes later.
+    Stored tracks now find their own jumps.
+  - Sound that ended more than a second before its picture in the old file stayed that far off the picture after the
+    restart on the software path. On the native path, sound that started late in the new file was pulled ahead of the
+    picture by the wait.
+  - The native path ended the pump at every clock restart and reopened the source. It now compares the first keyframe
+    after the restart with the keyframes played before it, and reopens only when the source really repeats itself.
+  - A reconnect that sent seconds again was played twice on the native path when the audio track was bridged, and right
+    after a clock restart.
+
+  See [formats.md › A live channel made of files](docs/formats.md#a-live-channel-made-of-files-played-back-to-back).
+  `aetherctl play --host-calls retune` answers `liveSourceReset` the way a live host does.
+
 - **A Resume or a seek no longer runs beside the clock in files whose audio is ahead of the picture (AE#1319, reported
   by @samimt55).** In such an MKV the audio opened a segment before its keyframe was read, so the last pictures of the
   previous one came first. AVPlayer puts the first picture on the segment's start, and picture and sound then ran up to

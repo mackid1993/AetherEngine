@@ -913,6 +913,8 @@ private func playSmokeTest(url: URL, seconds: Double, live: Bool, forceSoftware:
     let retuneOptions = options
     let retuneInFlight = UncheckedBox(false)
     let retunePending = UncheckedBox(false)
+    // Set once --audio-stats has its monitor: the tap is bound to the session it was installed on.
+    let retuneReinstallsAudioTap = UncheckedBox<(() -> Void)?>(nil)
     let retuneSub = hostCalls.contains("retune") ? engine.liveSourceReset.sink { [weak engine] in
         Task { @MainActor in
             guard let engine else { return }
@@ -936,6 +938,7 @@ private func playSmokeTest(url: URL, seconds: Double, live: Bool, forceSoftware:
                 do {
                     _ = try await engine.load(url: url, options: retuneOptions)
                     engine.play()
+                    retuneReinstallsAudioTap.value?()
                 } catch {
                     print("  HOSTCALL retune: load failed: \(error.localizedDescription)")
                 }
@@ -1185,6 +1188,13 @@ private func playSmokeTest(url: URL, seconds: Double, live: Bool, forceSoftware:
             // A finished stream and a stream that stopped yielding look identical from the
             // buffer counter, and they are different defects (#356).
             print("  AUDIOTAP stream finished (buffers=\(mon.bufferCount))")
+        }
+        retuneReinstallsAudioTap.value = {
+            let restream = engine.installAudioTap()
+            print("  AUDIOTAP re-installed after the retune (deliverySource=\(engine.audioTapHasDeliverySource))")
+            Task { @MainActor in
+                for await buf in restream { mon.consume(buf) }
+            }
         }
     }
 
