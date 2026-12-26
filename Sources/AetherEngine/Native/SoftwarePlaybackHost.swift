@@ -4115,13 +4115,14 @@ final class SoftwarePlaybackHost {
                 packet.pointee.pts = packet.pointee.dts
             }
 
-            // Live PTS-discontinuity, per stream (AE#1053): same fold as the combined loop. The other
-            // audio tracks share the programme clock, so they take the fold of the track it watches.
+            // Live PTS-discontinuity, per stream (AE#1053): same fold as the combined loop. A stored-only
+            // audio track can reach a clock restart before the picked one, so it finds the seam itself. On
+            // the picked track's offset its packet would land 2^33 ticks ahead and evict the whole ring.
             let foldStream: LiveTimelineFold.Stream =
-                streamIdx == audioStreamIndex || alternateAudioTb != nil ? .audio : .video
-            if streamIdx == videoStreamIndex || streamIdx == audioStreamIndex,
+                alternateAudioTb != nil ? .alternate(streamIdx) : streamIdx == audioStreamIndex ? .audio : .video
+            if streamIdx == videoStreamIndex || streamIdx == audioStreamIndex || alternateAudioTb != nil,
                packet.pointee.pts != Int64.min {
-                let tbSec = foldStream == .video ? videoTimeBaseSeconds : audioTimeBaseSeconds
+                let tbSec = foldStream == .video ? videoTimeBaseSeconds : (alternateAudioTb ?? audioTimeBaseSeconds)
                 if tbSec > 0, let seam = timelineFold.observe(foldStream, rawSeconds: Double(packet.pointee.pts) * tbSec),
                    loggedSeamCount < LiveTimelineFold.loggedSeamCap {
                     loggedSeamCount += 1
