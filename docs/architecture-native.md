@@ -1377,6 +1377,17 @@ A live MPEG-TS source can start its clock again near zero on the connection it h
 - **The no-cut watchdog.** `NoCutStallWatchdog` reads how much video time a window covered from its first and last picture. Across a clock step that difference is the step, and a backward one read as a cutter that is fed and cannot cut. The time is now counted on each side of the step (`noteVideoSeam`).
 - **The limit.** A first keyframe behind the restart that matches a recent one byte for byte (two identical black pictures, for example) is still taken for a replay, and the source is reopened as before.
 
+### A played audio stream that is absent after a clock step
+
+Behind a clock restart the next program can carry other audio streams than the one before: two tracks first and then only one of them, or the sound on a new PID. The producer used to read only the stream it bound at the open. A session bound to the missing one cut every later segment without sound.
+
+- **Every audio stream stays readable.** On a live source the producer no longer discards the audio streams it did not bind, so `considerAudioFollow` (AE#996) sees them.
+- **Which stream can take over.** One whose packets fit the track as it was written. Stream-copied ADTS AAC is compared frame by frame with the track's AudioSpecificConfig, as before. A bridged track, and a stream-copied track in another codec, take a stream the demuxer reads the same codec, sample rate, channel count and profile for. Stream copy also needs the same bit rate.
+- **When.** A stream that played beside the bound one is no stand-in while the bound one delivers, because two streams of one program never cross a clock step on the same packet. It takes over once the bound one has been silent for `audioFollowBesideSilenceSeconds` of video and it has delivered `audioFollowBesidePackets` packets in that time. Two streams that come back together after a silence stay as they were.
+- **Another language.** A stream tagged with another language than the bound one waits `audioFollowOtherLanguageSilenceSeconds`, so a stream of the bound one's language goes first. It takes over only behind a clock step the bound stream has not followed. Without a step the bound stream is only pausing, and its language is the viewer's choice.
+- **No stream fits.** When the picture has crossed a clock step, the bound stream stays silent for `audioLostSilenceSeconds` and another audio stream delivers that the track cannot take, the pump ends with `audioStreamLost` and the engine publishes `liveSourceReset`. A fresh session probes the source as it is by then. A source that announces its discontinuities (HLS ingest) is left as it was: an ad on a PID of its own ends by itself.
+- **What the host sees.** Nothing changes for it. `activeAudioTrackIndex` keeps naming the track the session opened with, which now carries the other stream's sound. The log line is `audio follows the source to stream N`.
+
 ### Native video output diagnostics
 
 Video diagnostics keep source packet cadence separate from native decoded-output progress.
