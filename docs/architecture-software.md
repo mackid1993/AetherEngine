@@ -721,6 +721,17 @@ Live sources, and VOD sources that cannot seek, jump their timestamps at program
 
 **Where the video decoder is flushed.** A video jump needs the decoder drained and flushed, after the pre-jump packets and before the first post-jump one. On the combined loop's parked route that first packet carries a mark, and the flush runs when it reaches the head of the parked queue. The loop keeps reading audio meanwhile. It used to wait on the spot for the whole parked queue (~3.5 s of video), read no audio, and lose most of a 4 s audio lead at every jump (down to 0.33 s, measured). With the mark, a spike and a +5000 s splice both keep the lead at its no-jump level (3.30 s and 3.09 s minimum against 3.37 s). The audio decoder is still flushed when the video jump is read.
 
+### A played audio stream that is absent after a clock step
+
+Behind a clock restart the next program can leave the played audio stream out while another one carries the sound. `LiveAudioWatch` notices that in both read loops. It is fed times that are already folded, so the restart itself does not read as silence.
+
+- The played stream counts as gone after `LiveAudioWatch.silenceSeconds` of video without a packet of it, while another audio stream delivered `deliveringPackets` packets.
+- The read loops run ahead of the playhead, so the engine acts when the playhead gets there. What was read of the old stream plays out first, and a stream that comes back before then calls it off.
+- A track the session keeps takes over in place through `selectAudioTrack`: one the DVR ring stores, or one in the backlog of the loop without a ring. The same language goes first, then the same codec and channel count. `activeAudioTrackIndex` moves with it.
+- Without a clock step the played stream is only pausing. Then only a track of its language takes over, and the session is never given back.
+- When the sound is on a stream the session does not keep (a PID that first appears behind the restart), the engine publishes `liveSourceReset`, and the host's fresh load probes the source as it is by then. A load whose connection starts before the restart binds the old stream again and loses it again, so the host's retune spacing decides how often that repeats.
+- Before, the session played on without sound. With a ring, its clock also stopped where the old stream ended and never started again.
+
 ### Software live replay admission and recovery
 
 After a reconnect, a live source can send packets again that the engine already has (a replay). The replay guard catches them. `LiveReplayPacketReader` runs the same `LivePacketReplayGuard` before recording, clock-discontinuity folding and the ring append. Both the DVR reader and the live combined loop use it.
