@@ -1,0 +1,364 @@
+import Foundation
+import Testing
+import AetherLibavcodec
+import AetherLibavutil
+@testable import AetherEngine
+
+/// A connection that is replaced just after a clock restart and resumes in the program before it: the end of
+/// that program, the restart and the start of the new program arrive a second time.
+@Suite("Live connection replaced behind a clock restart", .timeLimit(.minutes(3)))
+struct LiveProgramReplayFilterTests {
+    private struct Sent: Equatable { let stream: Int32; let ticks: Int64; let media: Int }
+    private typealias Filter = LiveProgramReplayFilter<UnsafeMutablePointer<AVPacket>>
+    private static let wrap: Int64 = 8_589_934_592
+
+    /// `seconds` of a program from `start` on: 25 pictures and 50 packets of sound a second. `media` tells
+    /// one program's bytes from another's.
+    private static func program(from start: Double, seconds: Double, media: Int, lift: Int64 = 0) -> [Sent] {
+        (0..<Int(seconds * 50)).flatMap { index -> [Sent] in
+            let ticks = Int64((start + Double(index) / 50) * 90_000) + lift
+            let sound = Sent(stream: 1, ticks: ticks, media: media)
+            return index.isMultiple(of: 2) ? [Sent(stream: 0, ticks: ticks, media: media), sound] : [sound]
+        }
+    }
+
+    private static func packet(_ sent: Sent, damaged: Bool = false) -> UnsafeMutablePointer<AVPacket> {
+        let packet = av_packet_alloc()!
+        _ = av_new_packet(packet, 24)
+        packet.pointee.stream_index = sent.stream
+        packet.pointee.pts = sent.ticks
+        packet.pointee.dts = sent.ticks
+        if damaged { packet.pointee.flags |= AV_PKT_FLAG_CORRUPT }
+        let words = [Int64(sent.media), (sent.ticks & (wrap - 1)), Int64(sent.stream)]
+        words.withUnsafeBytes { packet.pointee.data!.update(from: $0.bindMemory(to: UInt8.self).baseAddress!, count: 24) }
+        return packet
+    }
+
+    /// Reads `first`, then `second` on a new connection when `reconnects`. Returns what came out.
+    private static func read(_ first: [Sent], then second: [Sent], reconnects: Bool = true, damagedEnd: Sent? = nil,
+                             filter given: Filter? = nil, secondsPerPacket: Double = 0) -> [Sent] {
+        let filter = given ?? Filter(isTransportClock: true, mainStream: 0, carryOverBytes: 0, packet: { $0 })
+        var out: [Sent] = []
+        var now = 100.0
+        func take(_ packet: UnsafeMutablePointer<AVPacket>) {
+            let media = packet.pointee.data!.withMemoryRebound(to: Int64.self, capacity: 1) { Int($0.pointee) }
+            out.append(Sent(stream: packet.pointee.stream_index, ticks: packet.pointee.dts, media: media))
+            var owned: UnsafeMutablePointer<AVPacket>? = packet
+            trackedPacketFree(&owned)
+        }
+        func offer(_ sent: Sent, at: Date?, damaged: Bool = false) {
+            if let passed = filter.offer(packet(sent, damaged: damaged), reconnectedAt: at, now: now) { take(passed) }
+            while let ready = filter.nextReady() { take(ready) }
+        }
+        for sent in first { offer(sent, at: nil) }
+        let reconnected = reconnects ? Date() : nil
+        if let damagedEnd { offer(damagedEnd, at: reconnected, damaged: true) }
+        for sent in second { now += secondsPerPacket; offer(sent, at: reconnected) }
+        if filter.flush() { while let ready = filter.nextReady() { take(ready) } }
+        return out
+    }
+
+    private static let old = program(from: 1_320, seconds: 25, media: 1)
+    private static let new = program(from: 1.4, seconds: 30, media: 2)
+    private static func count(_ seconds: Double) -> Int { Int(seconds * 50) / 2 * 3 }
+
+    @Test("a repeat that starts in the old program is dropped, the second restart included",
+          arguments: [3.0, 8.0, 15.0], [1.0, 9.0, 17.0])
+    func repeatAcrossTheRestart(readOfNew: Double, backInOld: Double) {
+        let first = Self.old + Self.new.prefix(Self.count(readOfNew))
+        let second = Array(Self.old.suffix(Self.count(backInOld)) + Self.new)
+        #expect(Self.read(first, then: second) == Self.old + Self.new)
+    }
+
+    @Test("the same when libavformat lifts only one of the two passes by the 33-bit wrap")
+    func repeatWithAnotherLift() {
+        let lifted = Self.program(from: 1.4, seconds: 30, media: 2, lift: Self.wrap)
+        let out = Self.read(Self.old + lifted.prefix(Self.count(8)), then: Array(Self.old.suffix(Self.count(9)) + Self.new))
+        #expect(out == Self.old + lifted.prefix(Self.count(8)) + Self.new.dropFirst(Self.count(8)))
+    }
+
+    @Test("a repeat that starts before the place where the session joined is dropped too")
+    func repeatFromBeforeTheJoin() {
+        let joined = Array(Self.old.suffix(Self.count(6)))
+        let first = joined + Self.new.prefix(Self.count(5))
+        #expect(Self.read(first, then: Self.old + Self.new) == joined + Self.new)
+    }
+
+    @Test("the picture the old connection was cut in comes from the new one")
+    func pictureCutInTwo() {
+        let first = Self.old + Self.new.prefix(Self.count(8))
+        let cut = Self.new[Self.count(8)]
+        #expect(cut.stream == 0)
+        let second = Array(Self.old.suffix(Self.count(9)) + Self.new)
+        #expect(Self.read(first, then: second, damagedEnd: Sent(stream: 0, ticks: cut.ticks, media: 9)) == Self.old + Self.new)
+    }
+
+    @Test("other media on the old program's clock is kept whole")
+    func otherMediaIsKept() {
+        let first = Self.old + Self.new.prefix(Self.count(8))
+        for start in [1_300.0, 1_330.0, 1_344.0, 7_000.0] {
+            let other = Self.program(from: start, seconds: 40, media: 3)
+            #expect(Self.read(first, then: other) == first + other)
+        }
+    }
+
+    @Test("without a new connection nothing is dropped: a source may play a file again")
+    func sourceThatRepeatsAFile() {
+        let first = Self.old + Self.new.prefix(Self.count(8))
+        let second = Array(Self.old.suffix(Self.count(9)) + Self.new)
+        #expect(Self.read(first, then: second, reconnects: false) == first + second)
+    }
+
+    @Test("a repeat inside one program is left to the replay guard")
+    func repeatInsideOneProgram() {
+        let second = Array(Self.new.dropFirst(Self.count(4)))
+        let first = Self.old + Self.new.prefix(Self.count(12))
+        #expect(Self.read(first, then: second) == first + second)
+    }
+
+    @Test("the program after next is new media")
+    func anotherRestartBehindTheRepeat() {
+        let first = Self.old + Self.new.prefix(Self.count(8))
+        let third = Self.program(from: 1.4, seconds: 12, media: 4)
+        let second = Array(Self.old.suffix(Self.count(9)) + Self.new) + third
+        #expect(Self.read(first, then: second) == Self.old + Self.new + third)
+    }
+
+    @Test("a session that continues on a fresh reader takes the history along")
+    func historyIsContinued() {
+        let before = Filter(isTransportClock: true, mainStream: 0, carryOverBytes: 0, packet: { $0 })
+        let first = Self.old + Self.new.prefix(Self.count(8))
+        _ = Self.read(first, then: [], filter: before)
+        let after = Filter(isTransportClock: true, mainStream: 0, carryOverBytes: 0, packet: { $0 })
+        after.continueHistory(from: before, accepted: [:], now: 100)
+        #expect(Self.read([], then: Array(Self.old.suffix(Self.count(9)) + Self.new), filter: after)
+                == Array(Self.new.dropFirst(Self.count(8))))
+    }
+
+    @Test("what the predecessor read and did not use is not a repeat")
+    func unusedPacketsComeAgain() {
+        let before = Filter(isTransportClock: true, mainStream: 0, carryOverBytes: 0, packet: { $0 })
+        _ = Self.read(Self.old + Self.new.prefix(Self.count(8)), then: [], filter: before)
+        let used = Self.new.prefix(Self.count(6))
+        let after = Filter(isTransportClock: true, mainStream: 0, carryOverBytes: 0, packet: { $0 })
+        after.continueHistory(from: before, accepted: [0: used.last { $0.stream == 0 }!.ticks, 1: used.last { $0.stream == 1 }!.ticks],
+                              now: 100)
+        #expect(Self.read([], then: Array(Self.old.suffix(Self.count(9)) + Self.new), filter: after)
+                == Array(Self.new.dropFirst(Self.count(6))))
+    }
+
+    @Test("a file that comes again after the new connection has carried on is kept")
+    func fileThatComesAgainLater() {
+        let first = Self.old + Self.new.prefix(Self.count(8))
+        let second = Array(Self.new.dropFirst(Self.count(8)).prefix(Self.count(5))) + Self.old
+        #expect(Self.read(first, then: second) == first + second)
+    }
+
+    @Test("other media behind a proven repeat is kept whole")
+    func otherMediaBehindTheRepeat() {
+        let first = Self.old + Self.new.prefix(Self.count(20))
+        let other = Self.program(from: 1.4, seconds: 30, media: 5)
+        #expect(Self.read(first, then: Array(Self.old.suffix(Self.count(9)) + other)) == first + other)
+    }
+
+    @Test("a hole in the first pass does not end the repeat")
+    func holeInTheFirstPass() {
+        let hole = Self.count(17)..<Self.count(19)
+        let first = Array(Self.old[..<hole.lowerBound] + Self.old[hole.upperBound...]) + Self.new.prefix(Self.count(8))
+        let out = Self.read(first, then: Array(Self.old.suffix(Self.count(12)) + Self.new))
+        #expect(out == first + Self.new.dropFirst(Self.count(8)))
+    }
+
+    @Test("files that all start at the same time are told apart", arguments: [5.0, 12.0, 24.0, 27.0])
+    func filesOnTheSameTimestamps(backInOld: Double) {
+        let files = (1...3).map { Self.program(from: 1.4, seconds: 28, media: $0) }
+        let first = files[0] + files[1].prefix(Self.count(8))
+        let tail: [Sent] = Array(files[0].suffix(Self.count(backInOld)))
+        let second: [Sent] = tail + files[1] + files[2]
+        #expect(Self.read(first, then: second) == files[0] + files[1] + files[2])
+    }
+
+    @Test("a file that plays twice in a row goes on after a new connection")
+    func fileThatPlaysTwice() {
+        let file = Self.program(from: 1.4, seconds: 28, media: 1)
+        let first = file + file.prefix(Self.count(8))
+        #expect(Self.read(first, then: Array(file.dropFirst(Self.count(8)))) == file + file)
+    }
+
+    @Test("packets are held for ten seconds at most when the proof does not come")
+    func holdIsBounded() throws {
+        let first = Array(Self.old.suffix(Self.count(3))) + Self.new.prefix(Self.count(8))
+        // From before the join on, in real time: nothing there was ever read, so nothing can match.
+        let unseen = Self.program(from: 1_290, seconds: 12, media: 1)
+        let perSecond = Double(Self.count(1))
+        let again = Filter(isTransportClock: true, mainStream: 0, carryOverBytes: 0, packet: { $0 })
+        _ = Self.read(first, then: [], filter: again)
+        let reconnected = Date()
+        var passedAt: Double?
+        for (index, sent) in unseen.enumerated() {
+            let now = 100 + Double(index) / perSecond
+            if let passed = again.offer(Self.packet(sent), reconnectedAt: reconnected, now: now) {
+                var owned: UnsafeMutablePointer<AVPacket>? = passed
+                trackedPacketFree(&owned)
+            }
+            while let ready = again.nextReady() {
+                if passedAt == nil { passedAt = now }
+                var owned: UnsafeMutablePointer<AVPacket>? = ready
+                trackedPacketFree(&owned)
+            }
+        }
+        let released = try #require(passedAt)
+        #expect(released > 110 && released < 110.1)
+    }
+
+    @Test("half a minute after a new connection a repeat is no longer looked for")
+    func windowEnds() {
+        let filter = Filter(isTransportClock: true, mainStream: 0, carryOverBytes: 0, packet: { $0 })
+        let first = Self.old + Self.new.prefix(Self.count(8))
+        _ = Self.read(first, then: [], filter: filter)
+        // Sound only, for longer than the window. The picture would have ended it before.
+        let sound = Self.program(from: 9.4, seconds: 31, media: 2).filter { $0.stream == 1 }
+        let second: [Sent] = sound + Array(Self.old.suffix(Self.count(9)))
+        #expect(Self.read([], then: second, filter: filter, secondsPerPacket: 0.02) == second)
+    }
+
+    @Test("a file that airs over and over is dropped once at most", arguments: [false, true], [0.0, 3.0, 9.0, 20.0])
+    func loopedFile(isCut: Bool, back: Double) {
+        let file = Self.program(from: 1.4, seconds: 28, media: 1)
+        let airings: [Sent] = file + file + file + file
+        let read = Self.count(28 + 8)
+        let cut: Sent? = isCut ? airings[read] : nil
+        let second: [Sent] = Array(airings[(read - Self.count(back))...])
+        let out = Self.read(Array(airings[..<read]), then: second, damagedEnd: cut.map { Sent(stream: $0.stream, ticks: $0.ticks, media: 9) })
+        let good = out.filter { $0.media != 9 }
+        // A step back inside the airing being read is the replay guard's matter and passes. So does one of 20 s:
+        // it reads like a gap of 8 s ahead.
+        let passes = back == 3 || back == 20
+        #expect(good == Array(airings[..<read]) + (passes ? second : Array(airings[read...])))
+    }
+
+    @Test("a hole in the program being read does not end the repeat", arguments: [0.04, 0.5, 2.0])
+    func holeInTheCurrentProgram(seconds: Double) {
+        let hole = Self.count(3)..<(Self.count(3) + max(3, Self.count(seconds)))
+        let first: [Sent] = Self.old + Array(Self.new[..<hole.lowerBound]) + Array(Self.new[hole.upperBound..<Self.count(20)])
+        let second: [Sent] = Array(Self.old.suffix(Self.count(9))) + Self.new
+        #expect(Self.read(first, then: second) == first + Array(Self.new.dropFirst(Self.count(20))))
+    }
+
+    @Test("a connection that is replaced again in the middle of a repeat", arguments: [2.0, 9.0, 12.0])
+    func replacedAgain(readOfTheSecond: Double) {
+        let filter = Filter(isTransportClock: true, mainStream: 0, carryOverBytes: 0, packet: { $0 })
+        let first: [Sent] = Self.old + Array(Self.new.prefix(Self.count(8)))
+        let again: [Sent] = Array(Self.old.suffix(Self.count(9))) + Self.new
+        var out = Self.read(first, then: Array(again.prefix(Self.count(readOfTheSecond))), filter: filter)
+        out += Self.read([], then: again, filter: filter)
+        #expect(out == Self.old + Self.new)
+    }
+
+    @Test("pictures of the old connection behind the seam do not end the search")
+    func oldPicturesBehindTheSeam() {
+        let filter = Filter(isTransportClock: true, mainStream: 0, packet: { $0 })
+        let first: [Sent] = Self.old + Array(Self.new.prefix(Self.count(8)))
+        // Four more seconds, 100 pictures, were still in the read buffer.
+        let carried = Array(Self.new[Self.count(8)..<Self.count(12)])
+        let second: [Sent] = carried + Array(Self.old.suffix(Self.count(9))) + Self.new
+        #expect(Self.read(first, then: second, filter: filter) == Self.old + Self.new)
+    }
+
+    @Test("sound of other media behind a repeat is kept from its first packet on")
+    func soundOfOtherMedia() {
+        let first: [Sent] = Self.old + Array(Self.new.prefix(Self.count(20)))
+        let other = Self.program(from: 1.4, seconds: 30, media: 5)
+        let soundFirst: [Sent] = Array(other.filter { $0.stream == 1 }.prefix(10)) + [other[0]] + Array(other.dropFirst(16))
+        #expect(Self.read(first, then: Array(Self.old.suffix(Self.count(9))) + soundFirst) == first + soundFirst)
+    }
+
+    @Test("the old connection's last pictures come out behind the new one's first sound", arguments: [1, 2, 4])
+    func stragglers(pictures: Int) {
+        let read = Self.count(8)
+        let first: [Sent] = Self.old + Array(Self.new.prefix(read))
+        let last = Array(Self.new.dropFirst(read).filter { $0.stream == 0 }.prefix(pictures))
+        let again: [Sent] = Array(Self.old.suffix(Self.count(9))) + Self.new
+        let sound = Array(again.prefix(12).filter { $0.stream == 1 }), rest = again.prefix(12).filter { $0.stream == 0 }
+        let second: [Sent] = sound + last + rest + Array(again.dropFirst(12))
+        let out = Self.read(first, then: second, damagedEnd: Sent(stream: 0, ticks: last[0].ticks - 3_600, media: 9))
+        #expect(out.filter { $0.stream == 0 } == (Self.old + Self.new).filter { $0.stream == 0 })
+        #expect(out.filter { $0.stream == 1 } == (Self.old + Self.new).filter { $0.stream == 1 })
+    }
+
+    @Test("a gap in a file that airs over and over drops nothing", arguments: [0.5, 2.0, 5.0, 9.0], [false, true])
+    func gapInALoopedFile(gap: Double, isCut: Bool) {
+        let file = Self.program(from: 1.4, seconds: 28, media: 1)
+        let airings: [Sent] = file + file + file
+        let read = Self.count(28 + 8)
+        let second = Array(airings[(read + Self.count(gap))...])
+        let cut: Sent? = isCut ? Sent(stream: 0, ticks: airings[read].ticks, media: 9) : nil
+        let out = Self.read(Array(airings[..<read]), then: second, damagedEnd: cut)
+        #expect(out.filter { $0.media != 9 } == Array(airings[..<read]) + second)
+    }
+
+    @Test("a short program that ends with the connection does not hold back the next one's sound")
+    func logThatEndsWithAProgram() {
+        let short = Self.program(from: 1.4, seconds: 8, media: 2), next = Self.program(from: 1.4, seconds: 20, media: 3)
+        let second: [Sent] = Array(Self.old.suffix(Self.count(9))) + short + next
+        #expect(Self.read(Self.old + short, then: second) == Self.old + short + next)
+    }
+
+    @Test("a hole is measured in source time, whatever the picture rate")
+    func holeAtFiftyPicturesASecond() {
+        func fifty(_ from: Double, _ seconds: Double, _ media: Int) -> [Sent] {
+            (0..<Int(seconds * 50)).map { Sent(stream: 0, ticks: Int64((from + Double($0) / 50) * 90_000), media: media) }
+        }
+        let old = fifty(1_320, 25, 1), new = fifty(1.4, 20, 2)
+        let first: [Sent] = Array(old[..<800]) + Array(old[1_000...]) + Array(new.prefix(400))
+        let second: [Sent] = Array(old.suffix(600)) + new
+        #expect(Self.read(first, then: second) == first + Array(new.dropFirst(400)))
+    }
+
+    @Test("other media held behind a repeat survives a second new connection")
+    func undecidedMediaSurvivesAReconnect() {
+        let filter = Filter(isTransportClock: true, mainStream: 0, carryOverBytes: 0, packet: { $0 })
+        let first: [Sent] = Self.old + Array(Self.new.prefix(Self.count(20)))
+        let other = Self.program(from: 1.4, seconds: 12, media: 5)
+        let second: [Sent] = Array(Self.old.suffix(Self.count(9))) + Array(other.prefix(Self.count(3)))
+        // `read` flushes at its end, so this one is fed by hand up to the second reconnect.
+        var out: [Sent] = []
+        func offer(_ sent: Sent, _ at: Date?) {
+            var packets = [filter.offer(Self.packet(sent), reconnectedAt: at, now: 100)].compactMap { $0 }
+            while let ready = filter.nextReady() { packets.append(ready) }
+            for packet in packets {
+                let media = packet.pointee.data!.withMemoryRebound(to: Int64.self, capacity: 1) { Int($0.pointee) }
+                out.append(Sent(stream: packet.pointee.stream_index, ticks: packet.pointee.dts, media: media))
+                var owned: UnsafeMutablePointer<AVPacket>? = packet
+                trackedPacketFree(&owned)
+            }
+        }
+        for sent in first { offer(sent, nil) }
+        let connection = Date()
+        for sent in second { offer(sent, connection) }
+        for sent in other.dropFirst(Self.count(3)) { offer(sent, connection.addingTimeInterval(1)) }
+        #expect(out == first + other)
+    }
+
+    @Test("damaged pictures behind the end of a repeat go on")
+    func damagedPicturesBehindTheRepeat() {
+        let filter = Filter(isTransportClock: true, mainStream: 0, carryOverBytes: 0, packet: { $0 })
+        let connection = Date()
+        var passed = 0
+        func offer(_ sent: Sent, _ at: Date?, damaged: Bool) {
+            var packets = [filter.offer(Self.packet(sent, damaged: damaged), reconnectedAt: at, now: 100)].compactMap { $0 }
+            while let ready = filter.nextReady() { packets.append(ready) }
+            for packet in packets {
+                if packet.pointee.flags & AV_PKT_FLAG_CORRUPT != 0 { passed += 1 }
+                var owned: UnsafeMutablePointer<AVPacket>? = packet
+                trackedPacketFree(&owned)
+            }
+        }
+        for sent in Self.old + Self.new.prefix(Self.count(8)) { offer(sent, nil, damaged: false) }
+        let again: [Sent] = Array(Self.old.suffix(Self.count(9))) + Array(Self.new.prefix(Self.count(8)))
+        for sent in again { offer(sent, connection, damaged: false) }
+        let behind = Self.new[Self.count(8)..<Self.count(10)].filter { $0.stream == 0 }
+        for sent in behind { offer(sent, connection, damaged: true) }
+        #expect(passed == behind.count)
+    }
+}
