@@ -1366,6 +1366,17 @@ Live packet admission also protects the outgoing transport boundary: the last pa
 
 **Tests.** Encoded long-GOP H.264/AAC replay tests decode both the admitted software packets and the remuxed fragments, and compare every picture with the original.
 
+### A live MPEG-TS clock that starts again from zero
+
+A live MPEG-TS source can start its clock again near zero on the connection it holds and carry on with new media. It happens at a file boundary on a channel made of files, and in the middle of a program when the origin's encoder or muxer starts again. libavformat reads the step back as a 33-bit wrap and adds 2^33 ticks, so the media after the restart arrives about 26.5 hours ahead. An origin that restarted its stream and sends media again looks the same in the timestamps (#405). The pictures tell the two apart.
+
+- **The check.** `LiveClockRestartCheck` keeps the SHA-256 of the latest video keyframes the pump accepted. When the clock restarts, the first keyframe after it is compared with them. A keyframe that was played before is a replay: the pump ends with `sourceReplay`, as before. Any other keyframe is new media: the timeline is rebased in place and the session carries on without reopening the source. The log line is `live source clock restart on video`.
+- **A restart on another picture.** When the first packet after the restart is not a keyframe, the timeline is rebased at once and the next keyframe decides.
+- **Audio never decides.** Silent frames repeat byte for byte, so an audio packet that crosses the restart is rebased and the picture is waited for.
+- **When the correction ends.** libavformat stops adding 2^33 once the source's own time passes the session's wrap reference, which is the first timestamp the demuxer read minus 60 s. That is a second step, backwards, and it is rebased like any other.
+- **The no-cut watchdog.** `NoCutStallWatchdog` reads how much video time a window covered from its first and last picture. Across a clock step that difference is the step, and a backward one read as a cutter that is fed and cannot cut. The time is now counted on each side of the step (`noteVideoSeam`).
+- **The limit.** A first keyframe behind the restart that matches a recent one byte for byte (two identical black pictures, for example) is still taken for a replay, and the source is reopened as before.
+
 ### Native video output diagnostics
 
 Video diagnostics keep source packet cadence separate from native decoded-output progress.
