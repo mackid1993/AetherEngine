@@ -2843,6 +2843,7 @@ A live MPEG-TS source is one long connection, and what it carries can break off 
 
 - **The clock restarts near zero.** The native path keeps one continuous timeline and reopens the source only when the source really repeats itself. See [the native path](architecture-native.md#a-live-mpeg-ts-clock-that-starts-again-from-zero). The software path folds the step ([the fold](architecture-software.md#timestamp-jumps-the-discontinuity-fold)).
 - **The played audio stream is absent after the restart.** The next program can carry fewer audio streams than the one before, or its sound on another one. The native path moves its audio track to a stream of the same format that carries on, and asks the host for a fresh session (`liveSourceReset`) when no stream fits. See [the native path](architecture-native.md#a-played-audio-stream-that-is-absent-after-a-clock-step).
+- **The sound starts late behind the step.** The new program's sound can begin seconds after its picture. Each stream keeps its place against the other: the native path moves the audio track by what the picture moved by.
 
 ### Live AC-3 that changes layout
 
