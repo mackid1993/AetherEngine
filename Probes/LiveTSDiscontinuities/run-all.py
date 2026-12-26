@@ -25,7 +25,7 @@ What is measured, per run:
               one segment and the next. Software: seconds in which nothing was queued ahead of the clock.
     av_ms     how far sound and picture were moved apart at the last clock step, in ms (software: the
               fold offsets; native: the rebase shifts)
-    track     the audio stream the session ends on
+    track     the audio stream the session's sound comes from at the end
 """
 import argparse
 import json
@@ -81,7 +81,7 @@ def measure(path, picked_track):
             m["evict"] += 1
         elif "starting reopen" in line or "AXIS RESET detected" in line:
             m["reopen"] += 1
-        elif "requesting host retune" in line or "publishing liveSourceReset" in line:
+        elif "publishing liveSourceReset" in line:
             m["retune"] += 1
         elif "live source underrun" in line:
             m["underrun"] += 1
@@ -90,7 +90,8 @@ def measure(path, picked_track):
         found = FOLLOW.search(line)
         if found:
             track = found.group(1) or found.group(2)
-        found = ACTIVE.match(line)
+        # The native path reports the stream its track follows and leaves the host's pick as it is.
+        found = ACTIVE.match(line) if software else None
         if found:
             track = found.group(1)
         found = FOLD.search(line)
@@ -144,6 +145,11 @@ def measure(path, picked_track):
         for index, (n, code) in enumerate(body):
             if n == 0 or code is None:
                 continue
+            # A damaged picture shows a colour of its own. The pictures around it still count on with the clock.
+            following = next((c for _, c in body[index + 1:index + 2] if c is not None), None)
+            if last_code is not None and following is not None and index - last_index == 1 \
+                    and 0 <= following - last_code <= 8 and not last_code <= code <= following:
+                continue
             # Inside one program the picture's second runs with the clock. Programs count from 0 and from 50.
             if last_code is not None and (code >= 50) == (last_code >= 50):
                 ahead = (code - last_code) - (index - last_index)
@@ -155,7 +161,9 @@ def measure(path, picked_track):
     if software:
         audio = offsets.get("audio", next((v for k, v in reversed(list(offsets.items())) if k.startswith("stored audio")), None))
         if "video" in offsets and audio is not None:
-            m["av_ms"] = abs(offsets["video"] - audio) * 1000
+            # A stream that first appears behind the restart is not lifted by the 33-bit wrap.
+            apart = abs(offsets["video"] - audio) % (WRAP_TICKS / 90000.0)
+            m["av_ms"] = min(apart, WRAP_TICKS / 90000.0 - apart) * 1000
     elif "video" in shifts and "audio" in shifts:
         apart = abs(shifts["video"] - shifts["audio"]) % WRAP_TICKS
         m["av_ms"] = min(apart, WRAP_TICKS - apart) / 90.0

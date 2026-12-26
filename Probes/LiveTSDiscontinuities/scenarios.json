@@ -61,8 +61,11 @@
           "silent": 4,
           "retune": 0
         },
-        "native": {
-          "retune": 1
+        "software": {
+          "stalled": 3
+        },
+        "software-dvr": {
+          "stalled": 3
         }
       }
     },
@@ -96,8 +99,11 @@
           "silent": 4,
           "retune": 0
         },
-        "native": {
-          "retune": 1
+        "software": {
+          "stalled": 3
+        },
+        "software-dvr": {
+          "stalled": 3
         }
       }
     },
@@ -254,6 +260,115 @@
         }
       }
     },
+    "restart-new-audio-stream": {
+      "what": "The new program's sound is on stream 259, which the source did not have when the session opened. The session plays stream 257.",
+      "items": [
+        [
+          "clip",
+          "programA"
+        ],
+        [
+          "pause",
+          15
+        ],
+        [
+          "clip",
+          "programB-stream-259"
+        ]
+      ],
+      "play": {
+        "track": 1,
+        "query": "start=18&back=17",
+        "seconds": 46
+      },
+      "limits": {
+        "all": {
+          "reopen": 0,
+          "evict": 0,
+          "silent": 4,
+          "retune": 0,
+          "track": 3,
+          "av_ms": 50
+        },
+        "software": {
+          "stalled": 3
+        },
+        "software-dvr": {
+          "stalled": 3
+        }
+      }
+    },
+    "restart-new-audio-format": {
+      "what": "The new program's sound is AC-3 on stream 259, which the source did not have when the session opened. The session plays AAC on stream 257. The first fresh connection still starts in the old program.",
+      "items": [
+        [
+          "clip",
+          "programA"
+        ],
+        [
+          "pause",
+          5
+        ],
+        [
+          "clip",
+          "programB-ac3-stream-259"
+        ]
+      ],
+      "play": {
+        "track": 1,
+        "query": "start=26&back=17",
+        "seconds": 44
+      },
+      "limits": {
+        "all": {
+          "evict": 0,
+          "silent": 4,
+          "retune": 0,
+          "track": 3,
+          "av_ms": 50
+        },
+        "native": {
+          "silent": 30,
+          "retune": 2,
+          "track": 1,
+          "stalled": 26
+        },
+        "native-dvr": {
+          "silent": 30,
+          "retune": 2,
+          "track": 1,
+          "stalled": 26
+        }
+      }
+    },
+    "reconnect-replay": {
+      "what": "The connection ends in the middle of a program and the next one starts 11 s in the past with the same packets. The sound is MPEG-1 Layer II, which the native path bridges.",
+      "items": [
+        [
+          "clip",
+          "linear-mp2"
+        ]
+      ],
+      "cuts": [
+        16
+      ],
+      "backs": [
+        11
+      ],
+      "play": {
+        "track": 1,
+        "query": "start=2&back=2",
+        "seconds": 34
+      },
+      "limits": {
+        "all": {
+          "evict": 0,
+          "twice": 1,
+          "skipped": 1,
+          "av_ms": 50
+        }
+      }
+    },
     "step-forward-5s": {
       "what": "In the middle of a program the clock steps 5 s ahead, in every stream at once, with no discontinuity flag. Nothing is missing.",
       "items": [
@@ -365,6 +480,87 @@
         }
       }
     },
+    "loss-one-packet": {
+      "what": "One packet of the picture is lost. A control: nothing has to be done about it.",
+      "items": [
+        [
+          "clip",
+          "linear-loss-one-packet"
+        ]
+      ],
+      "play": {
+        "track": 1,
+        "query": "start=2&back=2",
+        "seconds": 34
+      },
+      "limits": {
+        "all": {
+          "reopen": 0,
+          "retune": 0,
+          "evict": 0,
+          "frozen": 3,
+          "skipped": 3,
+          "twice": 1,
+          "silent": 1.5,
+          "av_ms": 50
+        }
+      }
+    },
+    "loss-half-second": {
+      "what": "Half a second of every stream is lost. A control: nothing has to be done about it.",
+      "items": [
+        [
+          "clip",
+          "linear-loss-half-second",
+          {
+            "lost": true
+          }
+        ]
+      ],
+      "play": {
+        "track": 1,
+        "query": "start=2&back=2",
+        "seconds": 34
+      },
+      "limits": {
+        "all": {
+          "reopen": 0,
+          "retune": 0,
+          "evict": 0,
+          "frozen": 3,
+          "skipped": 3,
+          "twice": 1,
+          "silent": 1.5,
+          "av_ms": 50
+        }
+      }
+    },
+    "pmt-version": {
+      "what": "The PMT comes with a new version number and is otherwise the same. A control: nothing has to be done about it.",
+      "items": [
+        [
+          "clip",
+          "linear-pmt-version"
+        ]
+      ],
+      "play": {
+        "track": 1,
+        "query": "start=2&back=2",
+        "seconds": 34
+      },
+      "limits": {
+        "all": {
+          "reopen": 0,
+          "retune": 0,
+          "evict": 0,
+          "frozen": 3,
+          "skipped": 3,
+          "twice": 1,
+          "silent": 1.5,
+          "av_ms": 50
+        }
+      }
+    },
     "wrap": {
       "what": "The session opens 10 s before the clock's 33-bit wrap. libavformat presents the times before the wrap as negative.",
       "items": [
@@ -419,10 +615,14 @@
       "limits": {
         "all": {
           "reopen": {
-            "min": 1
+            "min": 1,
+            "max": 2
           }
         }
-      }
+      },
+      "backs": [
+        0
+      ]
     }
   }
 }
