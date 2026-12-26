@@ -60,6 +60,43 @@ struct LiveClockRestartTests {
         #expect(Self.verdict(&check, twice) == .newMedia)
     }
 
+    /// Feeds keyframes behind a restart the way the pump does and returns the index of the one called a replay.
+    private static func replayIndex(_ check: inout LiveClockRestartCheck, behindRestart keyframes: [[UInt8]]) -> Int? {
+        if verdict(&check, keyframes[0]) == .replay { return 0 }
+        for (index, bytes) in keyframes.enumerated() {
+            if bytes.withUnsafeBytes({ check.repeatsPlayedMedia(keyframe: $0) }) { return index }
+            remember(&check, bytes)
+        }
+        return nil
+    }
+
+    @Test("an origin that restarts before the place where the session joined is a replay two keyframes later")
+    func replayFromBeforeTheJoin() {
+        var check = LiveClockRestartCheck()
+        for value in UInt8(2)..<20 { Self.remember(&check, Self.keyframe(value)) }
+        // The origin starts again at 0. 0 and 1 were never played here, 2 and 3 were.
+        #expect(Self.replayIndex(&check, behindRestart: (UInt8(0)..<8).map(Self.keyframe)) == 3)
+    }
+
+    @Test("a repeated ident or a still picture behind a restart is not a replay")
+    func lookAlikesBehindARestart() {
+        let ident = Self.keyframe(100), still = Self.keyframe(150)
+        var check = LiveClockRestartCheck()
+        for bytes in [Self.keyframe(1), ident, Self.keyframe(2), still, still, still] { Self.remember(&check, bytes) }
+        #expect(Self.replayIndex(&check, behindRestart: [Self.keyframe(200), ident, Self.keyframe(201), still, still,
+                                                         still, Self.keyframe(202)]) == nil)
+    }
+
+    @Test("the comparison ends a few keyframes behind the restart, and without a restart it never runs")
+    func comparisonIsBounded() {
+        let played = (UInt8(0)..<20).map(Self.keyframe)
+        var check = LiveClockRestartCheck()
+        for bytes in played { Self.remember(&check, bytes) }
+        for bytes in played { #expect(!bytes.withUnsafeBytes { check.repeatsPlayedMedia(keyframe: $0) }) }
+        let fresh = (0..<LiveClockRestartCheck.followedKeyframes).map { Self.keyframe(UInt8(100 + $0)) }
+        #expect(Self.replayIndex(&check, behindRestart: fresh + played) == nil)
+    }
+
     // MARK: The no-cut watchdog across a clock step
 
     @Test("a window that crosses a backward clock step still reads the video time it covered")
