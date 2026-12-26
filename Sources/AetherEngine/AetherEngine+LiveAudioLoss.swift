@@ -33,6 +33,9 @@ extension AetherEngine {
     /// Without a clock step (`behindClockStep` false) only a stream of the played one's language takes
     /// over, and the session is not given back: the played stream may be back in a moment.
     func handleLiveAudioLost(delivering: [Int32], behindClockStep: Bool, host: SoftwarePlaybackHost) {
+        // A stream the source added after the open becomes a track of the session when it is needed.
+        let known = Set(audioTracks.map(\.id))
+        audioTracks += host.liveAudioTrackInfos.filter { !known.contains($0.id) && delivering.contains(Int32($0.id)) }
         let active = audioTracks.first { $0.id == activeAudioTrackIndex }
         let inPlace = delivering.filter { host.canSwitchLiveAudioInPlaceOnceTheClockStarts(to: $0) }.map { Int($0) }
         if let next = Self.liveAudioSuccessor(tracks: audioTracks, active: active, delivering: inPlace,

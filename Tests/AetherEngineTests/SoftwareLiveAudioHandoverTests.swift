@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+import AetherLibavcodec
 @testable import AetherEngine
 
 /// A software live session whose played audio stream stops while another audio stream carries on: after a
@@ -112,5 +113,37 @@ struct SoftwareLiveAudioHandoverTests {
         #expect(AetherEngine.liveAudioSuccessor(tracks: tracks, active: active, delivering: [2, 4], sameLanguageOnly: true) == 4)
         // An untagged stream names no other language.
         #expect(AetherEngine.liveAudioSuccessor(tracks: tracks, active: active, delivering: [2, 3], sameLanguageOnly: true) == 3)
+    }
+
+    /// The reproduction kit's clips, one after the other as a live source sends them: streams 257 and 258, then
+    /// a program whose only sound is on 259.
+    @Test("an audio stream the source adds after the open is found once, and nothing else is")
+    func lateStreamIsFound() throws {
+        let clips = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent().appendingPathComponent("Probes/LiveTSDiscontinuities/clips")
+        var data = try Data(contentsOf: clips.appendingPathComponent("programA.ts"))
+        data.append(try Data(contentsOf: clips.appendingPathComponent("programB-ac3-stream-259.ts")))
+        let demuxer = Demuxer()
+        try demuxer.open(reader: ProbeRecordingReader(data: data), formatHint: "mpegts", isLive: true)
+        defer { demuxer.close() }
+        let played = demuxer.audioStreamIndex, video = demuxer.videoStreamIndex
+        var kept = SoftwarePlaybackHost.alternateAudioStreams(of: demuxer, reference: played)
+        #expect(kept.count == 1)
+        let fromTheStart = Set(kept.keys)
+        var found: [Int32] = []
+        while let packet = try demuxer.readPacket() {
+            let stream = packet.pointee.stream_index
+            if let timeBase = SoftwarePlaybackHost.lateAudioTimeBase(of: stream, played: played, videoStreamIndex: video,
+                                                                     kept: kept, demuxer: demuxer) {
+                #expect(abs(timeBase - 1.0 / 90_000) < 1e-9)
+                kept[stream] = timeBase
+                found.append(stream)
+            }
+            var owned: UnsafeMutablePointer<AVPacket>? = packet
+            av_packet_free(&owned)
+        }
+        #expect(found.count == 1)
+        #expect(!fromTheStart.contains(try #require(found.first)))
+        #expect(demuxer.audioTrackInfos().contains { Int32($0.id) == found.first })
     }
 }
