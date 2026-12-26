@@ -718,6 +718,19 @@ final class HLSSegmentProducer: @unchecked Sendable {
     private var audioFollowCandidate: (index: Int32, packets: Int)?
     private var audioFollowPreviouslyBound: Set<Int32> = []
     private var audioFollowRefusalLogged: Set<Int32> = []
+    /// Packets of each other audio stream that arrived while the bound one was still playing, and since
+    /// the bound one's last packet.
+    private var audioPacketsBesideBound: [Int32: Int] = [:]
+    private var audioFollowPacketsSinceBound: [Int32: Int] = [:]
+    /// Whether the bound audio stream has delivered at all, and the packets other audio streams
+    /// delivered since its last one.
+    private var audioBoundDelivered = false
+    /// The picture has crossed a clock step and the bound audio stream has not been read next to it since:
+    /// the stream is behind the step, or absent from what follows it.
+    private var audioBoundBehindClockStep = false
+    private var audioPacketsSinceBoundLast = 0
+    /// Languages by stream, read once per stream for the follow decision. Empty when untagged.
+    private var audioFollowLanguages: [Int32: String] = [:]
     /// The stream index this producer was configured with. A reopen compares this, not the
     /// followed index, since the followed one numbers a stream of the demuxer that was closed.
     private var configuredAudioSourceStreamIndex: Int32?
@@ -1533,6 +1546,10 @@ final class HLSSegmentProducer: @unchecked Sendable {
         case keyframeStarvation
         /// Source replay cannot safely continue in place; the host must negotiate a fresh session.
         case sourceReplay
+        /// The bound audio stream ended and the source's sound is on a stream the track cannot take
+        /// in place (another format). The host must negotiate a fresh session, which probes the
+        /// source as it is now.
+        case audioStreamLost
         /// Pump read packets but finalized no segment for stall window (hostile SSAI ad pod wedge).
         case segmentStall
         /// VOD backpressure park frozen past the break threshold (consumer fetch target stuck, AVPlayer
@@ -1554,6 +1571,7 @@ final class HLSSegmentProducer: @unchecked Sendable {
             case .needsAudioSampleEntryPrime: return "needsAudioSampleEntryPrime"
             case .keyframeStarvation: return "keyframeStarvation"
             case .sourceReplay: return "sourceReplay"
+            case .audioStreamLost: return "audioStreamLost"
             case .segmentStall: return "segmentStall"
             case .backpressureWedge: return "backpressureWedge"
             case .decryptionRefused(let kind): return "decryptionRefused(\(kind.rawValue))"
@@ -1935,6 +1953,10 @@ final class HLSSegmentProducer: @unchecked Sendable {
             var keep: Set<Int32> = [videoStreamIndex]
             if let audio = audio {
                 keep.insert(audio.sourceStreamIndex)
+                if isLive {
+                    // They stay readable, so the audio can move to one of them when the bound stream ends.
+                    keep.formUnion(demuxer.audioTrackInfos().map { Int32($0.id) })
+                }
             }
             if closedCaptionStreamIndex >= 0 { keep.insert(closedCaptionStreamIndex) }   // #77
             keep.formUnion(subtitleTapStreamIndices)   // Sodalite#32
@@ -2218,6 +2240,52 @@ final class HLSSegmentProducer: @unchecked Sendable {
     /// before the producer follows it without a seam. Long enough that a bursty interleave on a
     /// source with two live audio streams never reads as a hand-over.
     static let audioFollowSilenceSeconds = 1.0
+    /// The same for a stream that has played beside the bound one, and the packets that make it one
+    /// (about a second of AAC).
+    static let audioFollowBesideSilenceSeconds = 3.0
+    static let audioFollowBesidePackets = 48
+    /// A compatible stream tagged with another language than the bound one waits this long, so a
+    /// stream of the bound one's language gets to take over first.
+    static let audioFollowOtherLanguageSilenceSeconds = 4.0
+    /// Past this much video without the bound stream, with another audio stream delivering that the
+    /// track could not follow, the pump gives the session back for a fresh open instead of cutting
+    /// segments without sound for the rest of the session.
+    static let audioLostSilenceSeconds = 5.0
+    static let audioLostPackets = 48
+
+    /// Whether a stream that has played beside the bound one stands in for it: the bound one silent for
+    /// `audioFollowBesideSilenceSeconds` of video, and this one delivering about a second since.
+    ///
+    /// A stream in another language only does so behind a clock step the bound one has not followed, and after
+    /// `audioFollowOtherLanguageSilenceSeconds`. Without a step the bound stream is only pausing, and its
+    /// language is the viewer's choice.
+    static func audioFollowBesideDecision(boundSilentSeconds: Double, packetsSinceBound: Int,
+                                          otherLanguage: Bool = false, boundBehindClockStep: Bool = false) -> Bool {
+        guard boundSilentSeconds >= audioFollowBesideSilenceSeconds, packetsSinceBound >= audioFollowBesidePackets
+        else { return false }
+        return !otherLanguage
+            || (boundBehindClockStep && boundSilentSeconds >= audioFollowOtherLanguageSilenceSeconds)
+    }
+
+    /// Whether the pump gives the session back: the bound stream delivered once, the picture crossed a clock
+    /// step it has not followed, and another audio stream has carried the sound since.
+    static func audioLostDecision(boundDelivered: Bool, boundBehindClockStep: Bool, boundSilentSeconds: Double,
+                                  otherAudioPackets: Int) -> Bool {
+        boundDelivered && boundBehindClockStep && boundSilentSeconds >= audioLostSilenceSeconds
+            && otherAudioPackets >= audioLostPackets
+    }
+
+    /// The language tag of an audio stream, nil when it has none or says `und`.
+    private func audioFollowLanguage(of stream: Int32) -> String? {
+        if audioFollowLanguages[stream] == nil {
+            for info in demuxer.audioTrackInfos() {
+                audioFollowLanguages[Int32(info.id)] = info.language?.lowercased() ?? ""
+            }
+            if audioFollowLanguages[stream] == nil { audioFollowLanguages[stream] = "" }
+        }
+        let language = audioFollowLanguages[stream] ?? ""
+        return language.isEmpty || language == "und" ? nil : language
+    }
     /// Packets a never-bound stream must deliver after a video seam, with the bound one silent,
     /// before the producer follows it (8 AAC frames are 0.17 s at 48 kHz).
     static let audioFollowSeamPackets = 8
@@ -2255,20 +2323,49 @@ final class HLSSegmentProducer: @unchecked Sendable {
             && samplingIndex != 15 && channels == ascChannels
     }
 
+    /// Whether two audio streams of one source carry the same format by what the demuxer read of
+    /// them. A stream-copied track also compares the bit rate, since its sample entry was written
+    /// from the bound stream's frames. A bridged track is decoded, and two copies of one sound that
+    /// were encoded apart differ in their measured rate.
+    static func audioStreamsShareFormat(_ bound: AVCodecParameters, _ other: AVCodecParameters,
+                                        comparingBitRate: Bool) -> Bool {
+        bound.codec_id == other.codec_id && bound.codec_id != AV_CODEC_ID_NONE
+            && bound.sample_rate == other.sample_rate && bound.sample_rate > 0
+            && bound.ch_layout.nb_channels == other.ch_layout.nb_channels && bound.ch_layout.nb_channels > 0
+            && bound.profile == other.profile
+            && (!comparingBitRate || bound.bit_rate == other.bit_rate)
+    }
+
+    /// Whether `candidate`'s packets can go where the bound stream's went. Stream-copied ADTS AAC is
+    /// checked frame by frame against the track's AudioSpecificConfig. A bridged track, and a
+    /// stream-copied one in another codec, take a stream the demuxer reads the same format for.
+    private func audioFollowCandidateFits(_ packet: UnsafeMutablePointer<AVPacket>, candidate: Int32,
+                                          audio: AudioConfig) -> Bool {
+        if audio.bridge == nil, audio.stripAacAdts {
+            guard let data = packet.pointee.data, packet.pointee.size > 0,
+                  let asc = audio.codecpar.pointee.extradata, audio.codecpar.pointee.extradata_size >= 2
+            else { return false }
+            return Self.adtsFrameMatchesASC(
+                UnsafeRawBufferPointer(start: data, count: Int(packet.pointee.size)),
+                asc: UnsafeRawBufferPointer(start: asc, count: Int(audio.codecpar.pointee.extradata_size)))
+        }
+        // Both as the demuxer reads them: a bridged track's own parameters describe what the bridge
+        // encodes, not the stream it decodes.
+        guard isLive, let bound = demuxer.stream(at: audio.sourceStreamIndex)?.pointee.codecpar,
+              let other = demuxer.stream(at: candidate)?.pointee.codecpar else { return false }
+        return Self.audioStreamsShareFormat(bound.pointee, other.pointee,
+                                            comparingBitRate: audio.bridge == nil)
+    }
+
     /// Pump thread. Counts a compatible candidate and rebinds the audio track to it when
     /// `audioFollowDecision` says so; an incompatible one is reported once and left foreign.
     private func considerAudioFollow(_ packet: UnsafeMutablePointer<AVPacket>, candidate: Int32, audio: AudioConfig) {
-        guard audio.bridge == nil, audio.stripAacAdts,
-              let data = packet.pointee.data, packet.pointee.size > 0,
-              let asc = audio.codecpar.pointee.extradata, audio.codecpar.pointee.extradata_size >= 2,
-              Self.adtsFrameMatchesASC(UnsafeRawBufferPointer(start: data, count: Int(packet.pointee.size)),
-                                       asc: UnsafeRawBufferPointer(start: asc, count: Int(audio.codecpar.pointee.extradata_size)))
-        else {
+        guard audioFollowCandidateFits(packet, candidate: candidate, audio: audio) else {
             if audioFollowRefusalLogged.insert(candidate).inserted {
                 EngineLog.emit(
-                    "[HLSSegmentProducer] audio on stream \(candidate) not followed: the bound track "
-                    + "(stream \(audio.sourceStreamIndex)) is \(audio.bridge == nil ? "stream-copy" : "bridged")"
-                    + "\(audio.stripAacAdts ? "" : " non-ADTS") or the new stream's format differs",
+                    "[HLSSegmentProducer] audio on stream \(candidate) not followed: its format differs "
+                    + "from the bound track's (stream \(audio.sourceStreamIndex), "
+                    + "\(audio.bridge == nil ? "stream-copy" : "bridged"))",
                     category: .session)
             }
             return
@@ -2277,6 +2374,28 @@ final class HLSSegmentProducer: @unchecked Sendable {
         audioFollowCandidate = (index: candidate, packets: packets)
         let silentSeconds = Double(audioFollowVideoTicksSinceBound) * sourceVideoTbSeconds
         let returning = audioFollowPreviouslyBound.contains(candidate)
+        // A stream that has played beside the bound one may be another language, and the two do not cross a
+        // clock step at the same packet. It takes over only once the bound one is really gone: silent for
+        // seconds while this one delivered. Both streams coming back together after a silence is not that.
+        if !audioFollowSeamSinceBound, silentSeconds < Self.audioFollowSilenceSeconds {
+            audioPacketsBesideBound[candidate, default: 0] += 1
+        }
+        audioFollowPacketsSinceBound[candidate, default: 0] += 1
+        let otherLanguage: Bool
+        if let bound = audioFollowLanguage(of: audio.sourceStreamIndex), let other = audioFollowLanguage(of: candidate) {
+            otherLanguage = bound != other
+        } else {
+            otherLanguage = false
+        }
+        if audioPacketsBesideBound[candidate, default: 0] >= Self.audioFollowBesidePackets,
+           !Self.audioFollowBesideDecision(boundSilentSeconds: silentSeconds,
+                                           packetsSinceBound: audioFollowPacketsSinceBound[candidate, default: 0],
+                                           otherLanguage: otherLanguage,
+                                           boundBehindClockStep: audioBoundBehindClockStep) {
+            return
+        }
+        // Another language only once a stream of the bound one's language has had its turn.
+        if otherLanguage, silentSeconds < Self.audioFollowOtherLanguageSilenceSeconds { return }
         let seam = audioFollowSeamSinceBound
         guard Self.audioFollowDecision(candidatePackets: packets,
                                        candidateWasBoundBefore: returning,
@@ -2293,6 +2412,9 @@ final class HLSSegmentProducer: @unchecked Sendable {
         lastGenuineAudioSourceDts = Int64.min
         audioPacketsSinceGenuineDts = 0
         audioFollowCandidate = nil
+        audioPacketsBesideBound.removeAll()
+        audioFollowPacketsSinceBound.removeAll()
+        audioBoundBehindClockStep = false
     }
 
     /// A video track rebuilt from in-band parameter sets: the codec, its picture size and its
@@ -4222,6 +4344,7 @@ final class HLSSegmentProducer: @unchecked Sendable {
                     rpuGapFiller = nil
                     if lastLiveSegmentFinalizeAt != nil { stampLiveSegmentFinalize() }
                     audioFollowSeamSinceBound = true
+                    audioBoundBehindClockStep = true
                     // pendingDiscontinuityFlag / pendingForceCutFlag set by the rebase below.
                 }
 
@@ -4235,6 +4358,25 @@ final class HLSSegmentProducer: @unchecked Sendable {
                    pktStreamIdx != audio.sourceStreamIndex,
                    demuxer.isAudioStream(pktStreamIdx) {
                     considerAudioFollow(packet, candidate: pktStreamIdx, audio: audio)
+                    // Still not the bound stream after the follow had its say: the sound is on a
+                    // stream the track cannot take in place. Do not play on silent.
+                    if audioConfig?.sourceStreamIndex != pktStreamIdx {
+                        audioPacketsSinceBoundLast += 1
+                        let silentSeconds = Double(audioFollowVideoTicksSinceBound) * sourceVideoTbSeconds
+                        if !sourceAnnouncesDiscontinuities,
+                           Self.audioLostDecision(boundDelivered: audioBoundDelivered,
+                                                  boundBehindClockStep: audioBoundBehindClockStep,
+                                                  boundSilentSeconds: silentSeconds,
+                                                  otherAudioPackets: audioPacketsSinceBoundLast) {
+                            EngineLog.emit(
+                                "[HLSSegmentProducer] bound audio stream \(audio.sourceStreamIndex) silent for "
+                                + "\(String(format: "%.2f", silentSeconds))s while stream \(pktStreamIdx) delivers "
+                                + "audio the track cannot follow; exiting pump for a fresh open",
+                                category: .session)
+                            exitReason = .audioStreamLost
+                            break readLoop
+                        }
+                    }
                 }
 
                 // NOPTS dts repair: matroska reconstructs dts from ReferenceBlock relations; fails on some B-frames.
@@ -4253,6 +4395,17 @@ final class HLSSegmentProducer: @unchecked Sendable {
                     audioFollowVideoTicksSinceBound = 0
                     audioFollowSeamSinceBound = false
                     audioFollowCandidate = nil
+                    audioBoundDelivered = true
+                    audioPacketsSinceBoundLast = 0
+                    audioFollowPacketsSinceBound.removeAll(keepingCapacity: true)
+                    // A packet of the old program that trails the picture across the step reads a whole step
+                    // away from it. One that reads next to the picture has followed it.
+                    if audioBoundBehindClockStep, let tb = audioConfig?.sourceTimeBase, tb.den > 0,
+                       lastVideoSourceDts != Int64.min, packet.pointee.dts != Int64.min {
+                        let sound = Double(packet.pointee.dts) * Double(tb.num) / Double(tb.den)
+                        let picture = Double(lastVideoSourceDts) * sourceVideoTbSeconds
+                        if abs(sound - picture) < Self.discontinuityThresholdSeconds { audioBoundBehindClockStep = false }
+                    }
                 } else if isVideoPkt {
                     let ticks = packet.pointee.duration > 0 ? packet.pointee.duration : videoFallbackDurationPts
                     audioFollowVideoTicksSinceBound = SourceTimestampBounds.sum(audioFollowVideoTicksSinceBound, max(ticks, 0))
@@ -4430,6 +4583,7 @@ final class HLSSegmentProducer: @unchecked Sendable {
                         videoShiftPts = newShift
                         noCutWatchdog?.noteVideoSeam()
                         audioFollowSeamSinceBound = true
+                        audioBoundBehindClockStep = true
                         lastVideoSourceDts = packet.pointee.dts - 1  // dts-1 so monotonic gate is a no-op for this packet
                         // Re-anchor leading-B-frame gate to the new program (otherwise every reset-timeline packet drops).
                         if packet.pointee.pts != Int64.min {
