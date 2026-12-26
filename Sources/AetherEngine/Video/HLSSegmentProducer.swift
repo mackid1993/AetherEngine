@@ -583,6 +583,11 @@ final class HLSSegmentProducer: @unchecked Sendable {
     /// Pump-thread-only packet history for exact overlap after a live source reconnect.
     var liveReplayGuard = LivePacketReplayGuard()
     var interruptedReplayHistory: LivePacketReplayGuard?
+    /// What the source sends again from before a clock restart. In front of the guard, which starts over there.
+    private(set) lazy var programReplay = LiveProgramReplayFilter<(packet: UnsafeMutablePointer<AVPacket>, origin: PacketOrigin)>(
+        isTransportClock: isLive && !sourceAnnouncesDiscontinuities && sideAudioDemuxer == nil
+            && sourceVideoTimeBase.num == 1 && sourceVideoTimeBase.den == 90_000,
+        mainStream: videoStreamIndex, packet: { $0.packet })
 
     /// Called only after the predecessor pump finished and before this pump starts.
     /// Cache continuation owns the admitted frontier, including media not rendered yet;
@@ -596,6 +601,9 @@ final class HLSSegmentProducer: @unchecked Sendable {
               audioConfig?.sourceTimeBase.num == predecessor.audioConfig?.sourceTimeBase.num,
               audioConfig?.sourceTimeBase.den == predecessor.audioConfig?.sourceTimeBase.den else { return }
         liveReplayGuard = (predecessor.interruptedReplayHistory ?? predecessor.liveReplayGuard).sourceContinuation()
+        var accepted = [videoStreamIndex: predecessor.lastVideoSourceDts]
+        if let audio = predecessor.audioConfig { accepted[audio.sourceStreamIndex] = predecessor.lastAudioSourceDts }
+        programReplay.continueHistory(from: predecessor.programReplay, accepted: accepted)
         lastVideoSourceDts = predecessor.lastVideoSourceDts
         lastAudioSourceDts = predecessor.lastAudioSourceDts
         EngineLog.emit("[HLSSegmentProducer] live source replay history continued: entries=\(liveReplayGuard.historyEntryCount)",
@@ -1510,6 +1518,7 @@ final class HLSSegmentProducer: @unchecked Sendable {
         lastVideoSourceDts = Int64.min
         lastAudioSourceDts = Int64.min
         liveReplayGuard.reset()
+        programReplay.reset()
         freeMergeLookaheads()
         packetCounterLock.lock()
         _lastPregateDroppedKeyframePts = Int64.min
@@ -3714,13 +3723,30 @@ final class HLSSegmentProducer: @unchecked Sendable {
         return try readNextSourcePacketMergedTapped()
     }
 
-    private func readNextSourcePacketMergedTapped() throws -> (packet: UnsafeMutablePointer<AVPacket>, origin: PacketOrigin,
-                                                               replaySample: LiveReplaySample?)? {
+    /// The next packet the source has not sent before a clock restart already (`LiveProgramReplayFilter`).
+    private func readPastRepeatedProgram() throws -> (packet: UnsafeMutablePointer<AVPacket>, origin: PacketOrigin)? {
         while true {
-            if !replayPending.isEmpty || !replayReady.isEmpty {
-                stateLock.lock()
-                let stopped = shouldStop
-                stateLock.unlock()
+            if let ready = programReplay.nextReady() { return ready }
+            let read: (packet: UnsafeMutablePointer<AVPacket>, origin: PacketOrigin)?
+            do { read = try readNextSourcePacketMerged() } catch {
+                // The source fails again on the next read, behind the packets that were held.
+                if programReplay.flush() { continue }
+                throw error
+            }
+            guard let read else {
+                if programReplay.flush() { continue }
+                return nil
+            }
+            let wasWorking = programReplay.isWorking
+            let passed = programReplay.offer(read, reconnectedAt: demuxer.liveConnectionReplacedAt)
+            if programReplay.isWorking != wasWorking {
+                noCutWatchdog?.setReplayChecking(programReplay.isWorking || !replayPending.isEmpty, at: Date())
+            }
+            if programReplay.isWorking { noCutWatchdog?.noteReplayPacketRead(at: Date()) }
+            if let passed { return passed }
+        }
+    }
+
     /// AE#560: the one place every source packet of this route passes through on its way to the
     /// pump, main demuxer and side-audio demuxer already merged into global decode order. The
     /// recording tap sits here rather than on `Demuxer.readPacket` for exactly that reason: a
@@ -3729,6 +3755,13 @@ final class HLSSegmentProducer: @unchecked Sendable {
     ///
     /// It is also upstream of `bridge.feed`, so the recording carries the source's own audio codec
     /// while playback listens to the bridged rendition.
+    private func readNextSourcePacketMergedTapped() throws -> (packet: UnsafeMutablePointer<AVPacket>, origin: PacketOrigin,
+                                                               replaySample: LiveReplaySample?)? {
+        while true {
+            if !replayPending.isEmpty || !replayReady.isEmpty {
+                stateLock.lock()
+                let stopped = shouldStop
+                stateLock.unlock()
                 if stopped {
                     freeReplayPackets()
                     return nil
@@ -3753,7 +3786,7 @@ final class HLSSegmentProducer: @unchecked Sendable {
             }
             let read: (packet: UnsafeMutablePointer<AVPacket>, origin: PacketOrigin)?
             do {
-                read = try readNextSourcePacketMerged()
+                read = try readPastRepeatedProgram()
             } catch {
                 if !replayPending.isEmpty {
                     replayDeferredError = error
