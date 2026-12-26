@@ -111,6 +111,11 @@ The next release is a major (8.0.0), because an app that lists FFmpegBuild itsel
   of the wrap, libavformat presents the source's times as negative. The software clock stayed at zero, every sample was
   late on arrival, and the session raced through its first seconds with the sound cut up. On a live source the clock is
   now anchored on a negative first sample.
+- **A connection that resumes in the past is no longer shown twice when the sound is bridged (native path).** When a live
+  connection ends and the next one starts some seconds back with the same packets, a guard removes what was already
+  played. The native path left it out for sound it has to decode and encode again (MPEG-1 Layer II, HE-AAC in ADTS), took
+  the step back for a clock restart, and showed those seconds again. The guard reads the source's packets before the
+  bridge, so it now covers them.
 
 ## [7.87.0] - 2026-12-26
 
