@@ -1356,6 +1356,22 @@ Live packet admission also protects the outgoing transport boundary: the last pa
 
 **Tests.** Encoded long-GOP H.264/AAC replay tests decode both the admitted software packets and the remuxed fragments, and compare every picture with the original.
 
+### A live MPEG-TS clock that starts again from zero
+
+A channel made of files played back to back starts every file's clock near zero on the connection it holds. libavformat reads the step back as a 33-bit wrap and adds 2^33 ticks, so the new file arrives about 26.5 hours ahead. An origin that restarted its stream and sends media again looks the same in the timestamps (#405). The pictures tell the two apart.
+
+- **The check.** `LiveClockRestartCheck` keeps the SHA-256 of the latest video keyframes the pump accepted. When the clock restarts, the first keyframe after it is compared with them. A keyframe that was played before is a replay: the pump ends with `sourceReplay`, as before. Any other keyframe is new media: the timeline is rebased in place and the session carries on without reopening the source. The log line is `live source clock restart on video`.
+- **A restart on another picture.** When the first packet after the restart is not a keyframe, the timeline is rebased at once and the next keyframe decides.
+- **Audio never decides.** Silent frames repeat byte for byte, so an audio packet that crosses the restart is rebased and the picture is waited for.
+- **When the correction ends.** libavformat stops adding 2^33 once the new file's own time passes the session's wrap reference, which is the first timestamp the demuxer read minus 60 s. That is a second step, backwards, and it is rebased like any other.
+
+**The audio tracks of the next file.** The next file can carry fewer audio tracks, more of them, or the same sound in another format.
+
+- On a live source the producer keeps every audio stream readable, not only the bound one, so `considerAudioFollow` (AE#996) sees the others.
+- A stream of the bound track's format takes over in place. Stream-copied ADTS AAC is compared frame by frame with the track's AudioSpecificConfig, as before. A bridged track, and a stream-copied track in another codec, take a stream the demuxer reads the same codec, sample rate, channel count and profile for. Stream copy also needs the same bit rate.
+- A stream that has played beside the bound one is not a stand-in while the bound one delivers: two tracks of one programme never cross a seam on the same packet. It takes over once the bound one has been silent for `audioFollowBesideSilenceSeconds` of video. A stream tagged with another language waits `audioFollowOtherLanguageSilenceSeconds`, so a stream of the bound one's language goes first.
+- When the bound stream stays silent for `audioLostSilenceSeconds` while another audio stream delivers that the track cannot take (another format), the pump ends with `audioStreamLost` and the engine publishes `liveSourceReset`. A fresh session probes the source as it is by then. Before, the session went on without sound until the viewer left the channel.
+
 ### Native video output diagnostics
 
 Video diagnostics keep source packet cadence separate from native decoded-output progress.
