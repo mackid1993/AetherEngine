@@ -1324,6 +1324,14 @@ After a reconnect a live source often re-sends media the engine already has. On 
 - A short unconfirmed programme boundary keeps normal discontinuity handling.
 - A source clock reset with different content is never classified as replay on its timestamps alone.
 
+**A new connection that starts before a clock restart.** A connection that is replaced shortly after a clock restart can resume in the program before it, on that program's clock, and then cross the restart a second time. The guard above only looks behind the current clock position and starts over at every restart, so the end of the old program and the start of the new one played again. `LiveProgramReplayFilter` sits in front of it, on both paths:
+
+- It remembers `historySeconds` of packets, program by program, by timestamps modulo 2^33 and SHA-256. Files that all start at the same time stay apart that way. libavformat can present one source time with or without its wrap correction.
+- It acts only within `reconnectWindowSeconds` of a replaced connection (`AVIOReader.liveConnectionReplacedAt`), and only until that connection has delivered `maximumOutgoingPictures` new pictures. A file that comes again later is left alone. The time counts from the new connection's first byte, not from the request.
+- A packet that lands in an earlier program starts a check. Two pictures have to match exactly before anything is dropped. Until then every packet is held, for at most `checkSeconds`, and all of them go on when the proof does not come.
+- After that every packet up to the place already read is dropped. A picture that does not match is held together with what follows it. The next match proves it was part of the repeat, with a picture the first connection had lost. Without one for `missingSeconds` or `maximumMissingPictures` it is other media, and all of it goes on.
+- A producer that takes over from another one gets the history up to the last packet that was used. What comes behind the filter sees one continuous stream and one restart. The log line is `[LiveReplay] the new connection resumed in the program before the last clock restart`.
+
 **Reopen.** A supported source reopens inside the same cache. Its fresh producer receives the bounded history of accepted packets and the source frontiers.
 
 - A seek, channel change or independent load starts without that history.
