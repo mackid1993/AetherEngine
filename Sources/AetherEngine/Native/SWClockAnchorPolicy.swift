@@ -16,6 +16,13 @@ import Foundation
 /// before its target, so its first audio arrives up to a whole GOP early (9.984 s for a 17.3 s
 /// resume on a 10 s GOP); the video skip threshold and the synchronizer discard that preroll, and
 /// a clock moved back onto it published the viewer seconds behind the resume point.
+///
+/// The one sample behind the anchor that does move it is a negative one on a live source. A file's
+/// samples before zero are preroll, a live source has none: its own timestamps are negative. libavformat
+/// presents an MPEG-TS clock that is within a minute of its 33-bit wrap that way, so that it runs through
+/// zero without a step. With the clock left at zero every sample was late on arrival, and the session
+/// raced through its first seconds with the sound cut up, until the source reached zero. The position
+/// is the source's own there, negative until the wrap, as on the native path.
 enum SWClockAnchorPolicy {
     /// Tolerance below which the first sample is considered aligned with the load
     /// anchor. Head-of-stream offsets are a few hundred ms; mid-stream joins are
@@ -29,9 +36,15 @@ enum SWClockAnchorPolicy {
 
     static func resolve(initialSeconds: Double,
                         firstSampleSeconds: Double,
+                        isLive: Bool = false,
                         toleranceSeconds: Double = SWClockAnchorPolicy.toleranceSeconds) -> Resolution {
-        guard firstSampleSeconds.isFinite,
-              firstSampleSeconds - initialSeconds > toleranceSeconds else {
+        guard firstSampleSeconds.isFinite else {
+            return Resolution(anchorSeconds: initialSeconds, sessionZeroSeconds: 0)
+        }
+        if isLive, firstSampleSeconds < 0, initialSeconds - firstSampleSeconds > toleranceSeconds {
+            return Resolution(anchorSeconds: firstSampleSeconds, sessionZeroSeconds: 0)
+        }
+        guard firstSampleSeconds - initialSeconds > toleranceSeconds else {
             return Resolution(anchorSeconds: initialSeconds, sessionZeroSeconds: 0)
         }
         return Resolution(anchorSeconds: firstSampleSeconds,
