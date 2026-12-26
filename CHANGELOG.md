@@ -77,8 +77,6 @@ the public-API contract.
     picture by the wait.
   - The native path ended the pump at every clock restart and reopened the source. It now compares the first keyframe
     after the restart with the keyframes played before it, and reopens only when the source really repeats itself.
-  - A reconnect that sent seconds again was played twice on the native path when the audio track was bridged, and right
-    after a clock restart.
 
   See [formats.md › A live channel made of files](docs/formats.md#a-live-channel-made-of-files-played-back-to-back).
   `aetherctl play --host-calls retune` answers `liveSourceReset` the way a live host does.

@@ -92,9 +92,6 @@ struct LivePacketReplayGuard {
     }
 
     private static let historySeconds = 45.0
-    /// An entry this far below the newest one was stamped by another clock: the source started its
-    /// timestamps again since (`crossSeam`). Its age cannot be read from it, so it leaves by count.
-    private static let otherClockSeconds = 3_600.0
     private static let maximumEntries = 10_000
     private static let backwardTriggerSeconds = HLSSegmentProducer.discontinuityBackwardThresholdSeconds
     // A reconnect can truncate a PES packet. Do not mistake one damaged packet for a new
@@ -165,17 +162,6 @@ struct LivePacketReplayGuard {
         replayTailAudioFrontier = nil
     }
 
-    /// A clock restart inside one continuous source. What was admitted before it stays known, so a
-    /// connection rebuilt soon after it, which sends the end of the old programme and the start of
-    /// the new one again, is still recognised packet by packet.
-    mutating func crossSeam() {
-        overlap = nil
-        damagedBoundary = nil
-        videoCadence = VideoPacketProgress()
-        replayTailVideoFrontier = nil
-        replayTailAudioFrontier = nil
-    }
-
     /// An unverified boundary has no authority to erase admitted source history.
     mutating func releaseDamagedBoundary() { damagedBoundary = nil }
 
@@ -188,8 +174,7 @@ struct LivePacketReplayGuard {
         // the old frontier at different times, but both still need the same old packet history.
         let cutoff = overlap == nil ? sourceSeconds - Self.historySeconds : -.infinity
         while firstEntry < entries.count,
-              ((entries[firstEntry].sourceSeconds < cutoff
-                && cutoff - entries[firstEntry].sourceSeconds < Self.otherClockSeconds)
+              (entries[firstEntry].sourceSeconds < cutoff
                || entries.count - firstEntry > Self.maximumEntries) {
             let expired = entries[firstEntry].signature
             if signatureCounts[expired] == 1 {

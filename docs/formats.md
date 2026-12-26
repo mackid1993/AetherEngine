@@ -2815,7 +2815,6 @@ Some channels are a list of files that an origin plays one after the other into 
 - **The sound of a file can end before its picture.** Sound and picture still land on one offset after the change.
 - **A track of the same format replaces the played one that is gone,** in place. Two tracks that both carry on are left alone, whatever their languages.
 - **A track in another format, or none the session holds,** ends in `liveSourceReset` ([the retune request](api.md#live-the-retune-request)) instead of a session that plays on without sound.
-- **A reconnect** that sends seconds again which were already played is removed packet by packet, also right after a file change and also with a bridged audio track ([exact overlap](architecture-native.md#exact-overlap-after-a-live-source-reconnect)).
 
 `aetherctl play --live --host-calls retune <url>` plays such a channel the way a host does.
 
