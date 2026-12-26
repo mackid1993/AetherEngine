@@ -1390,6 +1390,16 @@ Behind a clock restart the next program can carry other audio streams than the o
 - **No stream fits.** When the picture has crossed a clock step, the bound stream stays silent for `audioLostSilenceSeconds` and another audio stream delivers that the track cannot take, the pump ends with `audioStreamLost` and the engine publishes `liveSourceReset`. A fresh session probes the source as it is by then. Its connection can start before the restart, because an origin sends its backlog first, and then it loses the sound again within seconds. The engine remembers when it last asked (`LiveAudioLossSpacing`), and such a session keeps running until `LiveAudioLossSpacing.seconds` have passed: a host counts a second request that comes sooner as a channel that keeps failing. A source that announces its discontinuities (HLS ingest) is left as it was: an ad on a PID of its own ends by itself.
 - **What the host sees.** Nothing changes for it. `activeAudioTrackIndex` keeps naming the track the session opened with, which now carries the other stream's sound. The log line is `audio follows the source to stream N`.
 
+### A clock that steps a few seconds ahead
+
+A live MPEG-TS clock can step a few seconds ahead in the middle of a program, with no discontinuity flag and nothing missing. A burst of every stream lost on the way looks the same: both streams resume the same distance ahead. The pump rebases a forward step only from `discontinuityThresholdSeconds` on, so a shorter one was written out as it came, and AVPlayer stood still for its length, picture and sound.
+
+- **Both streams, or one.** A gap in one stream alone must stay: the other stream plays on through it, and closing it would leave the two apart for good. `LiveShortJumpCheck` tells the cases apart by what the other stream does next. It makes the same step within its next packets, or it plays on for `playedOnSeconds`.
+- **Decided before it is written.** The pump cannot take a rebase back once a packet is in a segment. So on a step of `LiveShortJumpCheck.shortestSeconds` or more in one stream it reads ahead, up to `maximumLookaheadPackets`, until the other stream has answered. The packets it read stay queued and reach the pump in their order.
+- **Then the usual rebase.** A step both streams make is rebased like a long one: the timeline carries on, the segment is cut with `EXT-X-DISCONTINUITY`, and the sound moves by what the picture moved by. The log line is `live source clock jumps N s ahead in both streams`.
+- **Lost media.** After a burst loss the hole is closed the same way. The pictures between the end of the loss and the next keyframe cannot be decoded, so the picture still waits for that keyframe while the sound plays on.
+- **Where it applies.** A live source with one clock, sound, and no announced discontinuities. An HLS ingest announces its own.
+
 ### Native video output diagnostics
 
 Video diagnostics keep source packet cadence separate from native decoded-output progress.
