@@ -113,6 +113,12 @@ The next release is a major (8.0.0), because an app that lists FFmpegBuild itsel
   another audio track it keeps, in place, the same language first: a track the DVR ring stores, or one from the backlog
   of a session without a ring. A stream the source adds after the open is kept too, in any format, and becomes a track
   of the session when the sound moves to it. `activeAudioTrackIndex` moves with it.
+- **A live clock that steps a few seconds ahead no longer freezes the native path.** A live MPEG-TS source can step its
+  clock 2 to 10 s ahead in the middle of a program, with no discontinuity flag and nothing missing. The native path
+  wrote the step out as a hole, and picture and sound stood still for its length. It now reads ahead until the other
+  stream has made the step too, and then carries the timeline on. A burst of every stream lost on the way is closed the
+  same way, and only the wait for the next keyframe is left of it. A gap in one stream alone stays as it was. See
+  [formats.md › Discontinuities in a live MPEG-TS source](docs/formats.md#discontinuities-in-a-live-mpeg-ts-source).
 
 ## [7.87.0] - 2026-12-26
 
