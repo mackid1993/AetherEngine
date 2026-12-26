@@ -5450,7 +5450,7 @@ final class SoftwarePlaybackHost {
             let pktPtsSec = (packet.pointee.pts != Int64.min && videoTimeBaseSeconds > 0)
                 ? Double(packet.pointee.pts) * videoTimeBaseSeconds : Double.nan
             let resolution = SWClockAnchorPolicy.resolve(
-                initialSeconds: initialClockTime.seconds, firstSampleSeconds: pktPtsSec)
+                initialSeconds: initialClockTime.seconds, firstSampleSeconds: pktPtsSec, isLive: isLive)
             armClock(aOut, resolution: resolution, initialClockTime: initialClockTime,
                      rate: currentRate(), onClockAnchored: onClockAnchored)
             markClockArmed()
@@ -6087,7 +6087,7 @@ final class SoftwarePlaybackHost {
                     let firstPts = CMSampleBufferGetPresentationTimeStamp(buffers[0])
                     let resolution = SWClockAnchorPolicy.resolve(
                         initialSeconds: initialClockTime.seconds,
-                        firstSampleSeconds: firstPts.isValid ? firstPts.seconds : Double.nan)
+                        firstSampleSeconds: firstPts.isValid ? firstPts.seconds : Double.nan, isLive: isLive)
                     armClock(aOut, resolution: resolution, initialClockTime: initialClockTime,
                              rate: currentRate(), onClockAnchored: onClockAnchored)
                     markClockArmed()
