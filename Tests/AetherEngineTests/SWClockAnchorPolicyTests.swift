@@ -48,6 +48,19 @@ struct SWClockAnchorPolicyTests {
         #expect(r.sessionZeroSeconds == 0)
     }
 
+    @Test("a live source on negative timestamps anchors the clock on its first sample")
+    func negativeTimestampsOnALiveSource() {
+        // An MPEG-TS clock 41.6 s before its 33-bit wrap, as libavformat presents it.
+        let r = SWClockAnchorPolicy.resolve(initialSeconds: 0, firstSampleSeconds: -41.64, isLive: true)
+        #expect(r.anchorSeconds == -41.64)
+        #expect(r.sessionZeroSeconds == 0)
+        // Either side of the tolerance.
+        #expect(SWClockAnchorPolicy.resolve(initialSeconds: 0, firstSampleSeconds: -2.0, isLive: true).anchorSeconds == 0)
+        #expect(SWClockAnchorPolicy.resolve(initialSeconds: 0, firstSampleSeconds: -2.01, isLive: true).anchorSeconds == -2.01)
+        // A file's samples before zero are preroll and stay behind the anchor.
+        #expect(SWClockAnchorPolicy.resolve(initialSeconds: 0, firstSampleSeconds: -41.64).anchorSeconds == 0)
+    }
+
     @Test("deviation exactly at the tolerance keeps the load anchor")
     func deviationAtTolerance() {
         let r = SWClockAnchorPolicy.resolve(initialSeconds: 0, firstSampleSeconds: 2.0)
