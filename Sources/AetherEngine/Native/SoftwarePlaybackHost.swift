@@ -5057,6 +5057,7 @@ final class SoftwarePlaybackHost {
         // -12080). Seekable VOD keeps the fold off: its timeline is trusted, and a threshold-sized
         // jump there is a container seek artifact the native path also leaves alone.
         var timelineFold = LiveTimelineFold(foldsShortForwardJumps: isLive)
+        var lastDamagedVideoSeconds = -Double.infinity
         var loggedSeamCount = 0
         let replayReader = isLive && directLiveSource == nil ? LiveReplayPacketReader(videoIndex: videoStreamIndex,
             audioIndex: audioStreamIndex, videoTimeBase: videoTimeBaseSeconds,
@@ -5796,6 +5797,10 @@ final class SoftwarePlaybackHost {
 
             // Discontinuity runs before any timestamp read. Each stream folds its own seams (AE#1053).
             let foldStream: LiveTimelineFold.Stream = streamIdx == audioStreamIndex ? .audio : .video
+            if foldTimeline, streamIdx == videoStreamIndex, packet.pointee.pts != Int64.min,
+               (packet.pointee.flags & AV_PKT_FLAG_CORRUPT) != 0 {
+                lastDamagedVideoSeconds = Double(packet.pointee.pts) * videoTimeBaseSeconds
+            }
             if foldTimeline, streamIdx == videoStreamIndex || streamIdx == audioStreamIndex,
                packet.pointee.pts != Int64.min {
                 let tbSec = foldStream == .video ? videoTimeBaseSeconds : audioTimeBaseSeconds
@@ -5807,7 +5812,7 @@ final class SoftwarePlaybackHost {
                        abs(seam.deltaSeconds) >= LiveTimelineFold.thresholdSeconds {
                         audioWatch.videoCrossedClockStep(atSeconds: seam.rawSeconds - seam.offsetSeconds)
                     }
-                    if seam.stream == .video, !seam.takenBack {
+                    if seam.flushesDecoders(lastDamagedVideoSeconds: lastDamagedVideoSeconds) {
                         // The video decoder is flushed where the first post-seam packet reaches it, not
                         // here: the parked pre-seam tail has to be decoded first, and waiting for it on
                         // this thread read no audio for as long as the FIFO held (~3.5 s on a 4 s lead,
