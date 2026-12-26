@@ -1620,6 +1620,7 @@ public final class Demuxer: @unchecked Sendable {
     /// CRA B-frames, NOPTS repair stack stayed load-bearing).
     private static func applyDemuxerOptions(_ opts: inout OpaquePointer?, isLive: Bool = false, skipDurationEstimate: Bool = false, skipAttachments: Bool = false, decryption: ClearKeyDecryption? = nil) {
         av_dict_set(&opts, "fflags", "+genpts", 0)
+        if isLive { av_dict_set(&opts, "correct_ts_overflow", "0", 0) }
         if let decryption {
             // AE#1180: movdec's clear-key CENC options, both hex. `decryption_keys` is parsed as
             // `kid=key:kid=key`, and movdec looks a sample's key ID up in lowercase hex.
