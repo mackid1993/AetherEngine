@@ -1813,6 +1813,8 @@ The ids are synthetic (from 400000 up), because there is no stream index on that
 - the source is not opened again, and an origin that replays a session opened twice (HDHomeRun) cannot put the viewer back at the tune-in
 - the position and the whole rewind window stay, and a rewind behind the switch plays the new track too
 - it also works on a forward-only custom source, which could not switch at all before
+
+**The engine can make this switch itself.** When a live MPEG-TS source restarts its clock and the playing track is absent from what follows, a software live session moves to another track it keeps, the same language first, and `activeAudioTrackIndex` changes without a call from the host ([architecture-software.md](architecture-software.md#a-played-audio-stream-that-is-absent-after-a-clock-step)).
 - the picture holds through the reseed, like a DVR seek
 
 The extra tracks cost ring space: each one adds its own bitrate (an AC-3 track at 192 to 448 kbit/s next to 8 to 19 Mbit/s of broadcast MPEG-2, so a few percent). A pick made before the session's clock has started waits up to 10 s for it, on either software live route, and then switches in place. A session that still cannot switch in place falls back to the reload and logs why, except on a forward-only custom source, which keeps its track. A software live session without a ring switches in place too (next paragraph). Every other live session reloads, which opens the source again; see [Live: a one-shot live URL](#live-a-one-shot-live-url).
