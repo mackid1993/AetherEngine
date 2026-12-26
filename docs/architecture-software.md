@@ -735,6 +735,14 @@ Behind a clock restart the next program can leave the played audio stream out wh
 - When the sound is on a stream the session does not keep (a PID that first appears behind the restart), the engine publishes `liveSourceReset`, and the host's fresh load probes the source as it is by then. A load whose connection starts before the restart binds the old stream again and loses it again, so the host's retune spacing decides how often that repeats.
 - Before, the session played on without sound. With a ring, its clock also stopped where the old stream ended and never started again.
 
+### A live source on negative timestamps
+
+libavformat presents an MPEG-TS clock that is within a minute of its 33-bit wrap as negative times, so that it runs through zero without a step. `SWClockAnchorPolicy` kept the clock at zero for any first sample behind it, because on a file such a sample is preroll. A live source has none. With the clock at zero every sample of such a session was late on arrival, and it raced through its first seconds with the sound cut up until the source reached zero.
+
+- On a live source a negative first sample more than `toleranceSeconds` behind the anchor now moves the clock onto it.
+- The published position is the source's own there, negative until the wrap, as on the native path.
+- A file keeps the old rule.
+
 ### Software live replay admission and recovery
 
 After a reconnect, a live source can send packets again that the engine already has (a replay). The replay guard catches them. `LiveReplayPacketReader` runs the same `LivePacketReplayGuard` before recording, clock-discontinuity folding and the ring append. Both the DVR reader and the live combined loop use it.
