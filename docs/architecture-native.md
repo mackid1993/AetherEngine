@@ -1324,6 +1324,13 @@ After a reconnect a live source often re-sends media the engine already has. On 
 - A short unconfirmed programme boundary keeps normal discontinuity handling.
 - A source clock reset with different content is never classified as replay on its timestamps alone.
 
+**A new connection that starts before a clock restart.** A connection that is replaced shortly after a clock restart can resume in the program before it, on that program's clock, and then cross the restart a second time. The guard above only looks behind the current clock position and starts over at every restart, so the end of the old program and the start of the new one played again. `LiveProgramReplayFilter` sits in front of it, on both paths:
+
+- It remembers `historySeconds` of packets across clock steps, by timestamps modulo 2^33 and SHA-256. libavformat can present one source time with or without its wrap correction.
+- It acts only within `reconnectWindowSeconds` of a replaced connection (`AVIOReader.liveConnectionReplacedAt`), so a channel that plays one file twice is left alone.
+- A packet that lands in an earlier program starts a check. Two pictures have to match exactly before anything is dropped. Until then every packet is held, for at most `checkSeconds`, and all of them go on when the proof does not come.
+- After that every packet up to the place already read is dropped. The packets behind the filter see one continuous stream and one restart. The log line is `[LiveReplay] the new connection resumed in the program before the last clock restart`.
+
 **Reopen.** A supported source reopens inside the same cache. Its fresh producer receives the bounded history of accepted packets and the source frontiers.
 
 - A seek, channel change or independent load starts without that history.
