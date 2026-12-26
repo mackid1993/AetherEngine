@@ -722,6 +722,8 @@ Live sources, and VOD sources that cannot seek, jump their timestamps at program
 
 **Where the video decoder is flushed.** A video jump needs the decoder drained and flushed, after the pre-jump packets and before the first post-jump one. On the combined loop's parked route that first packet carries a mark, and the flush runs when it reaches the head of the parked queue. The loop keeps reading audio meanwhile. It used to wait on the spot for the whole parked queue (~3.5 s of video), read no audio, and lose most of a 4 s audio lead at every jump (down to 0.33 s, measured). With the mark, a spike and a +5000 s splice both keep the lead at its no-jump level (3.30 s and 3.09 s minimum against 3.37 s). The audio decoder is still flushed when the video jump is read.
 
+**A short jump over an intact stream flushes nothing.** Behind a jump of 10 s or more comes other media. A shorter jump of the picture is either the source's clock stepping under a program that carries on, or media that was lost. Flushing at the first cost the pictures up to the next keyframe for nothing: 1.3 s without a picture at a 5 s step, measured. Lost media leaves the demuxer's mark on the packet it was cut in, so the decoders are flushed at a short jump only when a damaged video packet was read within 1 s before it (`Seam.flushesDecoders`).
+
 ### A played audio stream that is absent after a clock step
 
 Behind a clock restart the next program can leave the played audio stream out while another one carries the sound. `LiveAudioWatch` notices that in both read loops. It is fed times that are already folded, so the restart itself does not read as silence.
