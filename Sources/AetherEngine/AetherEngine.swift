@@ -2359,6 +2359,8 @@ public final class AetherEngine: ObservableObject {
     /// history. When fresh negotiation is needed, production is parked and the host must call
     /// `load` with a fresh source under its bounded retune policy. One subscription per engine, no replay.
     public let liveSourceReset = PassthroughSubject<Void, Never>()
+    /// When a session last asked for a fresh one over lost sound (`LiveAudioLossSpacing`).
+    let liveAudioLossSpacing = LiveAudioLossSpacing()
 
     /// Bounded recovery could not find new media after a verified replay. Cached DVR media
     /// remains readable, but automatic `load` would discard its history and permit the same
