@@ -578,6 +578,8 @@ final class HLSSegmentProducer: @unchecked Sendable {
     /// First dts ever seen per stream; replay detection: backward rebase landing near this + recent reconnect = server replay.
     private var firstSeenVideoSourceDts: Int64 = Int64.min
     private var firstSeenAudioSourceDts: Int64 = Int64.min
+    /// The keyframes played lately, so a clock restart can be told from a source that repeats itself.
+    private var clockRestartCheck = LiveClockRestartCheck()
 
     private static let sourceReplayReconnectWindowSeconds: TimeInterval = 30
     private static let sourceReplayStartWindowSeconds: Double = 10
@@ -1704,11 +1706,19 @@ final class HLSSegmentProducer: @unchecked Sendable {
     /// `reconnects=0`); a programme boundary inside one transport stream keeps its PCR axis running,
     /// and a genuine 33-bit wrap after ~26.5 h is a continuous correction, not a jump over the
     /// discontinuity threshold.
+    ///
+    /// The axis reset also needs the pictures to say so. A source that goes on to new media restarts
+    /// its clock the same way: at a file boundary on a channel made of files, or in the middle of a
+    /// program when the origin's encoder or muxer starts again. Ending the pump there reopened the
+    /// source at every restart. So `restartKeyframe`, the payload of the packet when it is a video
+    /// keyframe, is compared with the keyframes played before it (`LiveClockRestartCheck`). Without
+    /// one the timeline is rebased and the next video keyframe decides, in the read loop.
     private func isSourceReplay(newDts: Int64,
                                 jumpTicks: Int64,
                                 firstSeenDts: Int64,
                                 tbSeconds: Double,
-                                stream: String) -> Bool {
+                                stream: String,
+                                restartKeyframe: UnsafeRawBufferPointer? = nil) -> Bool {
         guard let shape = Self.sourceRestartShape(newDts: newDts,
                                                   jumpTicks: jumpTicks,
                                                   firstSeenDts: firstSeenDts,
@@ -1729,16 +1739,48 @@ final class HLSSegmentProducer: @unchecked Sendable {
                 category: .session
             )
         case .axisReset:
-            EngineLog.emit(
-                "[HLSSegmentProducer] live source AXIS RESET detected on \(stream): "
-                + "srcDts=\(newDts) (wrap-corrected raw=\(newDts % Self.mpegTSWrapTicks)) "
-                + "firstSeenDts=\(firstSeenDts) jumpTicks=+\(jumpTicks); "
-                + "source renumbered its 33-bit clock from zero and is re-sending content already "
-                + "played, exiting pump for host retune",
-                category: .session
-            )
+            let raw = newDts % Self.mpegTSWrapTicks
+            guard let restartKeyframe else {
+                if stream == "video" { clockRestartCheck.restartSeen() }
+                EngineLog.emit(
+                    "[HLSSegmentProducer] live source clock restart on \(stream): srcDts=\(newDts) "
+                    + "(wrap-corrected raw=\(raw)) jumpTicks=+\(jumpTicks); rebasing the timeline, "
+                    + "the next video keyframe says whether the source repeats itself",
+                    category: .session
+                )
+                return false
+            }
+            guard clockRestartCheck.verdict(forKeyframe: restartKeyframe) == .replay else {
+                EngineLog.emit(
+                    "[HLSSegmentProducer] live source clock restart on \(stream): srcDts=\(newDts) "
+                    + "(wrap-corrected raw=\(raw)) jumpTicks=+\(jumpTicks); its first keyframe was "
+                    + "not played before, so the source carries on with new media and the timeline "
+                    + "is rebased in place",
+                    category: .session
+                )
+                return false
+            }
+            logAxisReset(stream: stream, newDts: newDts, firstSeenDts: firstSeenDts, jump: "+\(jumpTicks)")
         }
         return true
+    }
+
+    private func logAxisReset(stream: String, newDts: Int64, firstSeenDts: Int64, jump: String) {
+        EngineLog.emit(
+            "[HLSSegmentProducer] live source AXIS RESET detected on \(stream): "
+            + "srcDts=\(newDts) (wrap-corrected raw=\(newDts % Self.mpegTSWrapTicks)) "
+            + "firstSeenDts=\(firstSeenDts) jumpTicks=\(jump); "
+            + "source renumbered its 33-bit clock from zero and is re-sending content already "
+            + "played, exiting pump for host retune",
+            category: .session
+        )
+    }
+
+    /// The payload of a packet that is a video keyframe, for `LiveClockRestartCheck`.
+    private func keyframePayload(_ packet: UnsafeMutablePointer<AVPacket>) -> UnsafeRawBufferPointer? {
+        guard (packet.pointee.flags & AV_PKT_FLAG_KEY) != 0, packet.pointee.size > 0,
+              let bytes = packet.pointee.data else { return nil }
+        return UnsafeRawBufferPointer(start: bytes, count: Int(packet.pointee.size))
     }
 
     // MARK: - Init
@@ -4354,7 +4396,8 @@ final class HLSSegmentProducer: @unchecked Sendable {
                                           jumpTicks: jumpTicks,
                                           firstSeenDts: firstSeenVideoSourceDts,
                                           tbSeconds: sourceVideoTbSeconds,
-                                          stream: "video") {
+                                          stream: "video",
+                                          restartKeyframe: keyframePayload(packet)) {
                             exitReason = .sourceReplay
                             break readLoop
                         }
@@ -4383,6 +4426,7 @@ final class HLSSegmentProducer: @unchecked Sendable {
                             )
                         }
                         videoShiftPts = newShift
+                        noCutWatchdog?.noteVideoSeam()
                         audioFollowSeamSinceBound = true
                         lastVideoSourceDts = packet.pointee.dts - 1  // dts-1 so monotonic gate is a no-op for this packet
                         // Re-anchor leading-B-frame gate to the new program (otherwise every reset-timeline packet drops).
@@ -4629,6 +4673,17 @@ final class HLSSegmentProducer: @unchecked Sendable {
                         firstSeenVideoSourceDts = packet.pointee.dts
                     }
                     lastVideoSourceDts = packet.pointee.dts
+                    if isLive, let keyframe = keyframePayload(packet) {
+                        // A clock restart that began on another picture is decided here.
+                        if clockRestartCheck.isAwaitingKeyframe,
+                           clockRestartCheck.verdict(forKeyframe: keyframe) == .replay {
+                            logAxisReset(stream: "video", newDts: packet.pointee.dts,
+                                         firstSeenDts: firstSeenVideoSourceDts, jump: "(at the next keyframe)")
+                            exitReason = .sourceReplay
+                            break readLoop
+                        }
+                        clockRestartCheck.remember(keyframe: keyframe)
+                    }
                 } else if isAudioPkt {
                     noCutWatchdog?.noteAudioPacket()
                     if firstSeenAudioSourceDts == Int64.min {
