@@ -69,6 +69,14 @@ The next release is a major (8.0.0), because an app that lists FFmpegBuild itsel
 - **A slow seek reads the same on a Mac as on an Apple TV (AE#1459, reported and measured by @maximecmb).** At the seek
   deadline macOS measured the buffer from the target and compared it with the old picture. A forward seek then never
   read as starved and a backward one always did. Both are now measured from the picture on screen.
+- **A live MPEG-TS source that restarts its clock no longer has its connection reopened on the native path.** A source
+  can start its 33-bit clock again near zero and carry on with new media, at a file boundary on a channel made of files
+  or in the middle of a program. The native path read every such restart as an origin that re-sends played media, ended
+  the pump (`live source AXIS RESET detected`) and reopened the source, which could stall playback for seconds. It now
+  compares the keyframes after the restart with the ones played before it and reopens only when the source
+  really repeats itself. The no-cut watchdog also no longer reads the later backward step, when libavformat ends its
+  wrap correction, as video time going backwards. See [formats.md › Discontinuities in a live MPEG-TS
+  source](docs/formats.md#discontinuities-in-a-live-mpeg-ts-source).
 
 ## [7.87.0] - 2026-12-26
 
