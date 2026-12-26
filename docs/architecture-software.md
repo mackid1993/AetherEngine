@@ -660,6 +660,16 @@ Live sources, and VOD sources that cannot seek, jump their timestamps at program
 
 **Where the video decoder is flushed.** A video jump needs the decoder drained and flushed, after the pre-jump packets and before the first post-jump one. On the combined loop's parked route that first packet carries a mark, and the flush runs when it reaches the head of the parked queue. The loop keeps reading audio meanwhile. It used to wait on the spot for the whole parked queue (~3.5 s of video), read no audio, and lose most of a 4 s audio lead at every jump (down to 0.33 s, measured). With the mark, a spike and a +5000 s splice both keep the lead at its no-jump level (3.30 s and 3.09 s minimum against 3.37 s). The audio decoder is still flushed when the video jump is read.
 
+### A played audio stream that ends or changes its codec
+
+The next file of a channel made of files can leave the played audio track out, or keep its place and change its codec. `LiveAudioWatch` sees both in the reader loop, on times that are already folded, so a clock restart does not read as silence.
+
+- The played stream counts as gone after `LiveAudioWatch.silenceSeconds` of video without a packet of it, while another audio stream delivers.
+- The reader runs ahead of the picture, so the engine acts when the playhead reaches that point. A stream that comes back before then calls it off.
+- A stream the DVR ring stores takes over in place through `selectAudioTrack`, the same language first, then the same codec and channel count.
+- The loop without a ring asks the demuxer for a packet's stream type through `stream(at:)`, which does not wait: the read-ahead thread holds the demuxer through every pause of the source, and waiting there starved the picture.
+- With no such stream, or when the played stream changed its codec, the engine publishes `liveSourceReset` and the host's fresh load probes the source as it is by then. Before, the session went on without sound.
+
 ### Software live replay admission and recovery
 
 After a reconnect, a live source can send packets again that the engine already has (a replay). The replay guard catches them. `LiveReplayPacketReader` runs the same `LivePacketReplayGuard` before recording, clock-discontinuity folding and the ring append. Both the DVR reader and the live combined loop use it.

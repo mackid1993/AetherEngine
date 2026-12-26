@@ -819,6 +819,41 @@ final class SoftwarePlaybackHost {
     nonisolated(unsafe) var liveSourceEndedAtSeam: (@Sendable () -> Bool)?
     /// Called on the main actor in place of the end of media when `liveSourceEndedAtSeam` is true.
     var onLiveSourceSeam: (() -> Void)?
+    /// The played live audio stream stopped arriving while the listed streams carry on. The engine
+    /// moves the session to one of them, or gives it back to the host for a fresh open. Set by the
+    /// engine before `load()`.
+    var onLiveAudioLost: (([Int32]) -> Void)?
+    private var liveAudioLossTask: Task<Void, Never>?
+
+    /// The reader runs ahead of the picture, so the loss is acted on when the playhead gets there:
+    /// a stream that only starts at the change has nothing to play before it. A stream that comes
+    /// back before then calls it off.
+    ///
+    /// The loop without a ring decodes what it reads at once, so there the loss is acted on as it
+    /// is seen (`waitsForPlayhead` false).
+    private func handleLiveAudioWatch(_ event: LiveAudioWatch.Event, waitsForPlayhead: Bool = true) {
+        liveAudioLossTask?.cancel()
+        liveAudioLossTask = nil
+        guard case .lost(let sourceSeconds, let delivering) = event else { return }
+        liveAudioLossTask = Task { @MainActor [weak self] in
+            while waitsForPlayhead {
+                guard let self, !Task.isCancelled, !self.stopRequested else { return }
+                let target = self.liveSessionSeconds(forSource: sourceSeconds) ?? sourceSeconds
+                if LiveAudioWatch.playheadReached(lossAtSeconds: target, currentSeconds: self.currentTime) { break }
+                try? await Task.sleep(nanoseconds: 200_000_000)
+            }
+            guard let self, !Task.isCancelled, !self.stopRequested else { return }
+            self.liveAudioLossTask = nil
+            EngineLog.emit(
+                delivering.isEmpty
+                    ? "[SWHost] played audio stream \(self.audioStreamIndex) changed its codec: asking for a "
+                        + "fresh open instead of playing on silent"
+                    : "[SWHost] played audio stream \(self.audioStreamIndex) stopped arriving while stream(s) "
+                        + "\(delivering) carry on: asking for another track instead of playing on silent",
+                category: .swPlayback)
+            self.onLiveAudioLost?(delivering)
+        }
+    }
     /// `LoadOptions.liveEdgeCushionSeconds`. Set by the engine before `load()`.
     nonisolated(unsafe) var liveEdgeCushionSeconds: Double?
     /// The origin this live session's rhythm is remembered under (`LiveSourceCadenceMemory`), nil when
@@ -3828,6 +3863,10 @@ final class SoftwarePlaybackHost {
                     videoTimeBaseSeconds: vTbSec,
                     audioTimeBaseSeconds: aTbSec,
                     alternateAudioStreams: alternateAudio,
+                    playedAudioStream: { audioSelection.snapshot.streamIndex },
+                    onAudioWatch: { [weak self] event in
+                        Task { @MainActor [weak self] in self?.handleLiveAudioWatch(event) }
+                    },
                     noteEdge: noteEdge,
                     noteArrival: { [weak self] pts in self?.noteRingArrival(pts: pts) },
                     noteReaderHeld: { [weak self] in self?.noteRingReaderHeld() },
@@ -3901,6 +3940,9 @@ final class SoftwarePlaybackHost {
         let readAhead = directLiveSource?.packets ?? vodPacketReadAhead
         demuxQueue.async {
             Self.runDemuxLoop(
+                onAudioWatch: { [weak self] event in
+                    Task { @MainActor [weak self] in self?.handleLiveAudioWatch(event, waitsForPlayhead: false) }
+                },
                 demuxer: dem,
                 readAhead: readAhead,
                 directLiveSource: directLiveSource,
@@ -3962,6 +4004,8 @@ final class SoftwarePlaybackHost {
         videoTimeBaseSeconds: Double,
         audioTimeBaseSeconds: Double,
         alternateAudioStreams: [Int32: Double] = [:],
+        playedAudioStream: @Sendable () -> Int32 = { -1 },
+        onAudioWatch: @Sendable (LiveAudioWatch.Event) -> Void = { _ in },
         noteEdge: @Sendable (Double) -> Void,
         noteArrival: @Sendable (Double) -> Void = { _ in },
         noteReaderHeld: @Sendable () -> Void = {},
@@ -3976,6 +4020,9 @@ final class SoftwarePlaybackHost {
         recordingTap: @escaping @Sendable (UnsafeMutablePointer<AVPacket>) -> Void = { _ in },
         playedMedia: PlayedMediaLedger? = nil
     ) {
+        var audioWatch = LiveAudioWatch()
+        var watchedAudioStream: Int32 = -1
+        var watchedAudioCodec = AV_CODEC_ID_NONE
         var timelineFold = LiveTimelineFold()
         var loggedSeamCount = 0
         var lastSeenExtradata: Data? = nil
@@ -4094,6 +4141,30 @@ final class SoftwarePlaybackHost {
                     packet.pointee.dts = SourceTimestampBounds.shifted(packet.pointee.dts, back: offsetTicks)
                 }
             }
+
+            // The stream the session plays can end at a new file while another audio stream carries
+            // on. The times are folded by now, so a clock restart does not read as silence.
+            let playedStream = playedAudioStream()
+            if playedStream != watchedAudioStream {
+                watchedAudioStream = playedStream
+                watchedAudioCodec = AV_CODEC_ID_NONE
+                audioWatch = LiveAudioWatch()
+            }
+            var watchEvent: LiveAudioWatch.Event?
+            if streamIdx == videoStreamIndex {
+                if packet.pointee.pts != Int64.min, videoTimeBaseSeconds > 0 {
+                    watchEvent = audioWatch.video(atSeconds: Double(packet.pointee.pts) * videoTimeBaseSeconds)
+                }
+            } else if streamIdx == playedStream {
+                let codec = demuxer.stream(at: streamIdx)?.pointee.codecpar.pointee.codec_id ?? AV_CODEC_ID_NONE
+                if watchedAudioCodec == AV_CODEC_ID_NONE { watchedAudioCodec = codec }
+                watchEvent = codec == watchedAudioCodec ? audioWatch.played() : audioWatch.playedFormatChanged()
+            } else if playedStream >= 0,
+                      streamIdx == audioStreamIndex || alternateAudioTb != nil
+                        || demuxer.stream(at: streamIdx)?.pointee.codecpar.pointee.codec_type == AVMEDIA_TYPE_AUDIO {
+                audioWatch.other(streamIdx)
+            }
+            if let watchEvent { onAudioWatch(watchEvent) }
 
             let isVideo = streamIdx == videoStreamIndex
             let isAudio = streamIdx == audioStreamIndex
@@ -4659,6 +4730,7 @@ final class SoftwarePlaybackHost {
 
     /// Demux loop: reads packets, dispatches by stream index, back-pressures against renderer's isReadyForMoreMediaData, flushes decoders at EOF.
     nonisolated private static func runDemuxLoop(
+        onAudioWatch: @Sendable (LiveAudioWatch.Event) -> Void = { _ in },
         demuxer: Demuxer,
         readAhead: SoftwarePacketReadAhead?,
         directLiveSource: DirectLiveAudioReadAhead?,
@@ -4741,6 +4813,9 @@ final class SoftwarePlaybackHost {
         // jump there is a container seek artifact the native path also leaves alone.
         var timelineFold = LiveTimelineFold()
         var loggedSeamCount = 0
+        var audioWatch = LiveAudioWatch()
+        var watchedAudioStream: Int32 = -1
+        var watchedAudioCodec = AV_CODEC_ID_NONE
         let replayReader = isLive && directLiveSource == nil ? LiveReplayPacketReader(videoIndex: videoStreamIndex,
             audioIndex: audioStreamIndex, videoTimeBase: videoTimeBaseSeconds,
             audioTimeBase: audioTimeBaseSeconds) : nil
@@ -5395,6 +5470,33 @@ final class SoftwarePlaybackHost {
                 }
             }
             let discontinuityOffsetSec = timelineFold.offsetSeconds(for: foldStream)
+
+            // The played stream can end at a new file while another audio stream carries on, as in
+            // the DVR reader. This loop holds no other stream to move to, so the engine gives the
+            // session back to the host.
+            if isLive, audioStreamIndex >= 0 {
+                if audioStreamIndex != watchedAudioStream {
+                    watchedAudioStream = audioStreamIndex
+                    watchedAudioCodec = AV_CODEC_ID_NONE
+                    audioWatch = LiveAudioWatch()
+                }
+                var watchEvent: LiveAudioWatch.Event?
+                if streamIdx == videoStreamIndex {
+                    if packet.pointee.pts != Int64.min, videoTimeBaseSeconds > 0 {
+                        watchEvent = audioWatch.video(
+                            atSeconds: Double(packet.pointee.pts) * videoTimeBaseSeconds - discontinuityOffsetSec)
+                    }
+                } else if streamIdx == audioStreamIndex {
+                    let codec = demuxer.stream(at: streamIdx)?.pointee.codecpar.pointee.codec_id ?? AV_CODEC_ID_NONE
+                    if watchedAudioCodec == AV_CODEC_ID_NONE { watchedAudioCodec = codec }
+                    watchEvent = codec == watchedAudioCodec ? audioWatch.played() : audioWatch.playedFormatChanged()
+                } else if demuxer.stream(at: streamIdx)?.pointee.codecpar.pointee.codec_type == AVMEDIA_TYPE_AUDIO {
+                    // `stream(at:)` and not `isAudioStream`: that one waits for the demuxer, which the
+                    // read-ahead holds through every pause of the source.
+                    audioWatch.other(streamIdx)
+                }
+                if let watchEvent { onAudioWatch(watchEvent) }
+            }
 
             // Apply discontinuity offset to timestamps in-place; converts seconds to stream TB ticks.
             if foldTimeline, discontinuityOffsetSec != 0 {
