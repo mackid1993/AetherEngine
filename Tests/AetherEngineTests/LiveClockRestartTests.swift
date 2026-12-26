@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+import AetherLibavcodec
 @testable import AetherEngine
 
 /// A live MPEG-TS source that starts its clock again from zero, on the native path. A source that
@@ -76,5 +77,28 @@ struct LiveClockRestartTests {
                                                      timeBaseSeconds: tb) == -1)
         #expect(NoCutStallWatchdog.ptsAdvanceSeconds(first: Int64.min, last: Int64.min, beforeSeam: before,
                                                      timeBaseSeconds: tb) == 4)
+    }
+
+    // MARK: Sound that starts late after the step
+
+    @Test("sound that starts seconds after a clock step keeps its place against the picture")
+    func lateSoundKeepsItsPlace() {
+        let tb = AVRational(num: 1, den: 90_000)
+        // The picture restarted at 1.48 s of the new clock and is 12 s in; the step put it at 40 s of output.
+        let videoShift: Int64 = 8_589_934_592 + 133_200 - 3_600_000
+        let lastVideo: Int64 = 8_589_934_592 + 133_200 + 1_080_000
+        // The sound starts at 11.38 s of the new clock: silent until then, or a stream followed late.
+        let firstSound: Int64 = 8_589_934_592 + 1_024_200
+        let shift = HLSSegmentProducer.sharedClockAudioShift(
+            audioDts: firstSound, videoShift: videoShift, lastVideoSourceDts: lastVideo,
+            videoTimeBase: tb, audioTimeBase: tb, toleranceSeconds: 10)
+        #expect(shift == videoShift)
+        // Snapped onto the step itself, that packet would play 9.9 s before the picture it belongs to.
+        #expect(HLSSegmentProducer.seamDerivedAudioShift(audioBoundarySrcDts: firstSound, seamOutAudioTb: 3_600_000)
+                - videoShift == 891_000)
+        // An audio packet that is across a step the picture has not reached is not on its clock yet.
+        #expect(HLSSegmentProducer.sharedClockAudioShift(
+            audioDts: firstSound, videoShift: 117_564_919, lastVideoSourceDts: 120_984_585,
+            videoTimeBase: tb, audioTimeBase: tb, toleranceSeconds: 10) == nil)
     }
 }
