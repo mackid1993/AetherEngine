@@ -43,8 +43,10 @@ final class LiveProgramReplayFilter<Element> {
     /// A repeat has to run at least this many times faster than live, measured over so many seconds.
     static var minimumPace: Double { 2 }
     static var paceSeconds: Double { 3 }
-    /// Keyframes remembered to see that a source is looping. At one every 2 s that is over half an hour.
+    /// Keyframes remembered to see that a source is looping, and how long ago the last airing may be for it to
+    /// count. A longer loop is no loop here: a gap would have to be minutes long to look like a step back.
     static var maximumKeyframes: Int { 1_024 }
+    static var loopSeconds: Double { 180 }
 
     private static var wrap: Int64 { HLSSegmentProducer.mpegTSWrapTicks }
     private static var second: Int64 { 90_000 }
@@ -169,7 +171,8 @@ final class LiveProgramReplayFilter<Element> {
 
     private var keyframes: [Print] = []
     private var nextKeyframe = 0
-    private var keyframeCounts: [Print: Int] = [:]
+    /// When each remembered keyframe was read last, in the source time of the log.
+    private var keyframeTimes: [Print: Int64] = [:]
     /// The newest keyframe of the main stream was read before, at the same source time.
     private var isLooping = false
 
@@ -262,7 +265,7 @@ final class LiveProgramReplayFilter<Element> {
         clock = 0
         keyframes.removeAll()
         nextKeyframe = 0
-        keyframeCounts.removeAll()
+        keyframeTimes.removeAll()
         isLooping = false
         endWork()
         armedUntil = -.infinity
@@ -277,7 +280,7 @@ final class LiveProgramReplayFilter<Element> {
         clock = predecessor.clock
         keyframes = predecessor.keyframes
         nextKeyframe = predecessor.nextKeyframe
-        keyframeCounts = predecessor.keyframeCounts
+        keyframeTimes = predecessor.keyframeTimes
         isLooping = predecessor.isLooping
         for (stream, dts) in accepted where dts != Int64.min { logs[stream]?.removeEntries(behind: dts & (Self.wrap - 1)) }
         arm(now: now)
@@ -553,14 +556,14 @@ final class LiveProgramReplayFilter<Element> {
 
     private func rememberKeyframe(_ print: Print) {
         // Behind a new connection a known keyframe is what it sends again, not another airing.
-        if keyframeCounts[print] == nil { isLooping = false } else if offeredAt >= armedUntil { isLooping = true }
-        keyframeCounts[print, default: 0] += 1
+        let aired = keyframeTimes[print].map { clock - $0 <= Int64(Self.loopSeconds) * Self.second } ?? false
+        if !aired { isLooping = false } else if offeredAt >= armedUntil { isLooping = true }
+        let isNew = keyframeTimes.updateValue(clock, forKey: print) == nil
+        guard isNew else { return }
         guard keyframes.count == Self.maximumKeyframes else { return keyframes.append(print) }
-        let expired = keyframes[nextKeyframe]
+        keyframeTimes.removeValue(forKey: keyframes[nextKeyframe])
         keyframes[nextKeyframe] = print
         nextKeyframe = (nextKeyframe + 1) % Self.maximumKeyframes
-        let count = keyframeCounts[expired, default: 1] - 1
-        keyframeCounts[expired] = count > 0 ? count : nil
     }
 
     private static func print(of packet: UnsafeMutablePointer<AVPacket>) -> Print? {

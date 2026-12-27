@@ -469,4 +469,14 @@ struct LiveProgramReplayFilterTests {
         out = Self.read([], then: Array(Self.old.suffix(Self.count(9))) + Self.new, filter: filter)
         #expect(out == Array(Self.new.dropFirst(Self.count(12))))
     }
+
+    @Test("a lineup of programs that comes round after minutes is no loop")
+    func lineupThatRepeats() {
+        let lineup: [Sent] = (1...7).flatMap { Self.program(from: 1.4, seconds: 35, media: $0) }
+        let airings: [Sent] = lineup + lineup
+        // The connection is replaced 3 s into the third program of the second round and resumes 12 s back.
+        let read = Self.count(35 * 9 + 3)
+        let second = Array(airings[(read - Self.count(12))...])
+        #expect(Self.read(Array(airings[..<read]), then: second) == airings)
+    }
 }
