@@ -694,6 +694,7 @@ Notes:
 | `VideoConfigRecord+InBand.swift` | Rebuilds an `hvcC` with empty arrays from in-band parameter sets for consumers that need them in the record. |
 | `LiveAudioLossSpacing.swift` | Keeps the requests for a fresh session over lost sound as far apart as a host answers them. |
 | `LiveClockRestartCheck.swift` | Tells a live MPEG-TS clock that restarts and carries on with new media from a source that repeats itself, by the keyframes played before. |
+| `LiveShortJumpCheck.swift` | Tells a live clock that steps a few seconds ahead in both streams from media one stream alone has lost, for the native pump's read-ahead. |
 | `LivePacketReplayGuard.swift` | Removes packets a live origin resends after a reconnect, matched on timestamps and payload. |
 | `LiveReplayPacketReader.swift` | Demux-thread admission through that guard, before clock folding, recording and DVR storage. |
 | `LiveFoldAxis.swift` | Maps a session position to the source's own timestamps across short live jumps, for the recording lookback. |
