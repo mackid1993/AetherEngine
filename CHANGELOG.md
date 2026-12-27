@@ -152,6 +152,10 @@ The next release is a major (8.0.0), because an app that lists FFmpegBuild itsel
 - **A live channel no longer stops at the first reconnect after a program that ended in a damaged picture.** When the
   next program started on a lower clock, the replay guard kept that picture on hold. After the next reconnect it waited
   for the old program's end time to come by again, held every packet, and ended the session when its limit was reached.
+- **A reconnect after a change of audio track no longer stalls or repeats on the software path.** The replay guard compared
+  the track the session opened with. When that one was gone, a repeat never ended for it and every packet was held for
+  minutes. When it was only not the played one, the played track's repeat passed. The guard now goes by the picture then,
+  and the repeat is taken out of every audio track.
 - **A software live session that opens just before the source's 33-bit wrap plays at normal speed.** Within a minute
   of the wrap, libavformat presents the source's times as negative. The software clock stayed at zero, every sample was
   late on arrival, and the session raced through its first seconds with the sound cut up. On a live source the clock is

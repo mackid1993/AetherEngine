@@ -801,6 +801,7 @@ final class SoftwarePlaybackHost {
         audioShapingApplied = audioShaping.isActive(forSourceChannels: stream.pointee.codecpar.pointee.ch_layout.nb_channels)
             && made.route.carriesShaping(audioShaping)
         selection.replace(streamIndex: index, decoder: made.producer, timeBaseSeconds: timeBaseSeconds)
+        liveReplayContext.playedAudioStream = index
         // A loss that waits for the playhead was the outgoing track's.
         liveAudioLossTask?.cancel()
         liveAudioLossTask = nil
@@ -901,6 +902,7 @@ final class SoftwarePlaybackHost {
     /// The source's audio tracks as the demuxer lists them now, with the ones added since the open.
     var liveAudioTrackInfos: [TrackInfo] { demuxer?.audioTrackInfos() ?? [] }
     private var liveAudioLossTask: Task<Void, Never>?
+    nonisolated let liveReplayContext = LiveReplayContext()
 
     /// The read loops run ahead of the playhead, so a loss is acted on when the playhead gets there:
     /// what was read of the old stream plays out first, and a stream that comes back before then calls
@@ -2416,9 +2418,10 @@ final class SoftwarePlaybackHost {
         if isLive, dvrRing == nil, audioDecoder != nil {
             let videoIndex = videoStreamIndex
             let audioIndex = audioStreamIndex
+            let replayContext = liveReplayContext
             let result = await BlockingWork.detached(priority: .userInitiated) {
                 try DirectLiveAudioReadAhead(
-                    demuxer: dem, videoIndex: videoIndex, audioIndex: audioIndex
+                    demuxer: dem, videoIndex: videoIndex, audioIndex: audioIndex, replayContext: replayContext
                 )
             }.result
             let source: DirectLiveAudioReadAhead?
@@ -3913,6 +3916,7 @@ final class SoftwarePlaybackHost {
             self?.onClockSessionZero?(zero)
         }
 
+        let replayContext = liveReplayContext
         if liveSession, let ring {
             let alternateAudio = Self.alternateAudioStreams(of: dem, reference: aIdx)
             let audioSelection = LiveAudioSelection(streamIndex: aIdx, decoder: aDec, timeBaseSeconds: aTbSec)
@@ -4026,7 +4030,8 @@ final class SoftwarePlaybackHost {
                     subtitleTapSink: getSubtitleTapSink,
                     recordingTap: recordingTap,
                     recordingFoldAxis: recordingFoldAxis,
-                    playedMedia: playedMediaLedger
+                    playedMedia: playedMediaLedger,
+                    replayContext: replayContext
                 )
             }
             let lookahead = audioLookahead
@@ -4158,7 +4163,8 @@ final class SoftwarePlaybackHost {
                     Task { @MainActor [weak self] in
                         self?.handleLateLiveAudioStream(stream, timeBaseSeconds: timeBase)
                     }
-                }
+                },
+                replayContext: replayContext
             )
         }
     }
@@ -4218,7 +4224,8 @@ final class SoftwarePlaybackHost {
         subtitleTapSink: @Sendable () -> ((@Sendable (Int32, UnsafeMutablePointer<AVPacket>, AVRational, Bool) -> Void)?) = { nil },
         recordingTap: @escaping @Sendable (UnsafeMutablePointer<AVPacket>) -> Void = { _ in },
         recordingFoldAxis: LiveFoldAxis? = nil,
-        playedMedia: PlayedMediaLedger? = nil
+        playedMedia: PlayedMediaLedger? = nil,
+        replayContext: LiveReplayContext = LiveReplayContext()
     ) {
         var timelineFold = LiveTimelineFold(foldsShortForwardJumps: true)
         var storedTrackOffsets: [Int32: Double] = [:]
@@ -4230,7 +4237,7 @@ final class SoftwarePlaybackHost {
         var lastSeenExtradata: Data? = nil
         let replayReader = LiveReplayPacketReader(videoIndex: videoStreamIndex, audioIndex: audioStreamIndex,
             videoTimeBase: videoTimeBaseSeconds, audioTimeBase: audioTimeBaseSeconds,
-            reconnectedAt: { demuxer.liveConnectionReplacedAt })
+            reconnectedAt: { demuxer.liveConnectionReplacedAt }, context: replayContext)
 
         func awaitReaderAdmission() -> Bool {
             condition.lock()
@@ -4329,6 +4336,8 @@ final class SoftwarePlaybackHost {
             // ring: one 26.5 hours ahead becomes the ring's newest time and everything real is evicted.
             let foldStream: LiveTimelineFold.Stream =
                 streamIdx == audioStreamIndex || alternateAudioTb != nil ? .audio : .video
+            timelineFold.ignoresShortBackwardSteps = replayContext.isConnectionRecent()
+            alternateFolds.ignoresShortBackwardSteps = timelineFold.ignoresShortBackwardSteps
             if streamIdx == videoStreamIndex || streamIdx == audioStreamIndex,
                packet.pointee.pts != Int64.min {
                 let tbSec = foldStream == .video ? videoTimeBaseSeconds : audioTimeBaseSeconds
@@ -5014,7 +5023,8 @@ final class SoftwarePlaybackHost {
         audioSelection: LiveAudioSelection? = nil,
         alternateAudioStreams: [Int32: Double] = [:],
         onAudioWatch: @Sendable (LiveAudioWatch.Event) -> Void = { _ in },
-        onLateAudioStream: @Sendable (Int32, Double) -> Void = { _, _ in }
+        onLateAudioStream: @Sendable (Int32, Double) -> Void = { _, _ in },
+        replayContext: LiveReplayContext = LiveReplayContext()
     ) {
         var audioDecoder = audioDecoder
         var audioStreamIndex = audioStreamIndex
@@ -5065,7 +5075,7 @@ final class SoftwarePlaybackHost {
         var loggedSeamCount = 0
         let replayReader = isLive && directLiveSource == nil ? LiveReplayPacketReader(videoIndex: videoStreamIndex,
             audioIndex: audioStreamIndex, videoTimeBase: videoTimeBaseSeconds,
-            audioTimeBase: audioTimeBaseSeconds, reconnectedAt: { demuxer.liveConnectionReplacedAt }) : nil
+            audioTimeBase: audioTimeBaseSeconds, reconnectedAt: { demuxer.liveConnectionReplacedAt }, context: replayContext) : nil
         var replayGeneration = seekGeneration()
 
         // Clock-arming fallback bookkeeping: a declared audio track whose
@@ -5784,6 +5794,10 @@ final class SoftwarePlaybackHost {
                 if streamIdx != audioStreamIndex, alternateAudioStreams[streamIdx] != nil { audioWatch.other(streamIdx) }
             }
 
+            if isLive {
+                timelineFold.ignoresShortBackwardSteps = replayContext.isConnectionRecent()
+                alternateFolds.ignoresShortBackwardSteps = timelineFold.ignoresShortBackwardSteps
+            }
             if streamIdx != audioStreamIndex, let tbSec = alternateAudioStreams[streamIdx] {
                 let ticks = packet.pointee.pts != Int64.min ? packet.pointee.pts : packet.pointee.dts
                 if ticks != Int64.min, tbSec > 0 {
