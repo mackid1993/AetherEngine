@@ -902,7 +902,7 @@ final class SoftwarePlaybackHost {
 
     /// The source's audio tracks as the demuxer lists them now, with the ones added since the open.
     var liveAudioTrackInfos: [TrackInfo] { demuxer?.audioTrackInfos() ?? [] }
-    private var liveAudioLossTask: Task<Void, Never>?
+    private(set) var liveAudioLossTask: Task<Void, Never>?
     nonisolated let liveReplayContext = LiveReplayContext()
 
     /// The read loops run ahead of the playhead, so a loss is acted on when the playhead gets there:

@@ -176,7 +176,6 @@ struct StoppedPumpInFlightReadTests {
         producer.start()
         try await waitFor { reader.isParked || exit.reason != nil }
         #expect(reader.isParked)
-        try await Task.sleep(nanoseconds: 50_000_000)
         let before = rebases.count, wrote = producer.packetsWrittenCount
         #expect(producer.packetsWrittenCount > 0)
         producer.stop()
