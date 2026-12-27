@@ -98,6 +98,13 @@ The next release is a major (8.0.0), because an app that lists FFmpegBuild itsel
   really repeats itself. The no-cut watchdog also no longer reads the later backward step, when libavformat ends its
   wrap correction, as video time going backwards. See [formats.md › Discontinuities in a live MPEG-TS
   source](docs/formats.md#discontinuities-in-a-live-mpeg-ts-source).
+- **A live channel keeps its sound when the next program leaves the played audio stream out (native path).** Behind a
+  clock restart a live MPEG-TS source can carry fewer audio streams than before, for example two identical tracks and
+  then only one of them. The producer read only the stream it bound at the open, so a session bound to the missing one
+  cut every later segment without sound. It now keeps every audio stream readable and moves the track to a stream of
+  the same format that carries on, bridged tracks included. When no stream fits, it asks the host for a fresh session
+  through `liveSourceReset`. See [formats.md › Discontinuities in a live MPEG-TS
+  source](docs/formats.md#discontinuities-in-a-live-mpeg-ts-source).
 - **tvOS: a paused session kept through a suspension finds its loopback server again (follow-up to AE#1373, by @Enf0).**
   With `retainsVideoPipelineWhenBackgrounded` the player came back to a port that refused every connection (`-1004`),
   because the check on return to the foreground only ran on iOS. The picture stood still until the stall recovery
