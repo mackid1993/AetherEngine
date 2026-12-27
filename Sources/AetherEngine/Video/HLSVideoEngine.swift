@@ -982,6 +982,8 @@ public final class HLSVideoEngine: @unchecked Sendable {
     }
     /// Fires when no in-engine source reopen can continue the session.
     var onLiveSourceReset: (@Sendable () -> Void)?
+    /// Shared by the sessions of one engine. Set by the engine before `start()`.
+    var audioLossSpacing = LiveAudioLossSpacing()
     var onLiveSourceReplayExhausted: (@Sendable () -> Void)?
     /// A fresh source may change format; the owner ends the old recording before that seam.
     var onLiveSourceReopening: (@Sendable () -> Void)?
@@ -4933,6 +4935,7 @@ public final class HLSVideoEngine: @unchecked Sendable {
         prod.playedMediaLedger = playedMediaLedger
         prod.jocObjectsProbe = jocObjectsProbe
         prod.sourceAnnouncesDiscontinuities = liveSourceAnnouncesDiscontinuities
+        prod.audioLossSpacing = audioLossSpacing
         if liveStallClocksLifted { prod.sourceStarvationTimeoutSeconds = 600 }
         prod.onFirstHDR10PlusDetected = { [weak self] in
             self?.notifyHDR10PlusOnce()
