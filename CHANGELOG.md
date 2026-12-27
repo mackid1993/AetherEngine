@@ -149,6 +149,9 @@ The next release is a major (8.0.0), because an app that lists FFmpegBuild itsel
   timestamps. The replay guard read that as the source sending itself again and held every packet while it waited for
   the picture to match, which new pictures never do. The session stood still for minutes. The guard now ends such a
   scan once the picture has run on with nothing repeated.
+- **A live channel no longer stops at the first reconnect after a program that ended in a damaged picture.** When the
+  next program started on a lower clock, the replay guard kept that picture on hold. After the next reconnect it waited
+  for the old program's end time to come by again, held every packet, and ended the session when its limit was reached.
 - **A software live session that opens just before the source's 33-bit wrap plays at normal speed.** Within a minute
   of the wrap, libavformat presents the source's times as negative. The software clock stayed at zero, every sample was
   late on arrival, and the session raced through its first seconds with the sound cut up. On a live source the clock is
