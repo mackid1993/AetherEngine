@@ -15,9 +15,13 @@ final class LiveAudioLossSpacing: @unchecked Sendable {
     private var askedAt: Double?
 
     func mayAsk(now: Double = ProcessInfo.processInfo.systemUptime) -> Bool {
+        secondsUntilMayAsk(now: now) == 0
+    }
+
+    func secondsUntilMayAsk(now: Double = ProcessInfo.processInfo.systemUptime) -> Double {
         lock.lock()
         defer { lock.unlock() }
-        return askedAt.map { now - $0 >= Self.seconds } ?? true
+        return askedAt.map { max(0, Self.seconds - (now - $0)) } ?? 0
     }
 
     func noteAsked(now: Double = ProcessInfo.processInfo.systemUptime) {

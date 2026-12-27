@@ -755,7 +755,7 @@ Behind a clock restart the next program can leave the played audio stream out wh
 - Without a clock step the played stream is only pausing. Then only a track of its language takes over, and the session is never given back.
 - A stream that first appears behind the restart is kept from its first packet on (`lateAudioTimeBase`), in both loops, and taken in place like any other. It joins `audioTracks` when the session moves to it. A fresh load would be no answer: its connection can start before the restart, bind the old stream and lose it again.
 - libavformat corrects the 33-bit wrap per stream, so such a stream reads one wrap below the picture. The fold of the kept tracks takes that into account (`offsetOnSharedClock`), and a track that starts to play brings its own fold along (`LiveAlternateFolds.swap`).
-- When no stream can be taken in place, the engine publishes `liveSourceReset` for a fresh load.
+- When no stream can be taken in place, the engine publishes `liveSourceReset` for a fresh load. Two such requests are at least `LiveAudioLossSpacing.seconds` apart, as on the native path. A request that comes sooner waits, the picture goes on, and it is called off when the stream is back.
 - Before, the session played on without sound. With a ring, its clock also stopped where the old stream ended and never started again.
 
 ### Software live replay admission and recovery

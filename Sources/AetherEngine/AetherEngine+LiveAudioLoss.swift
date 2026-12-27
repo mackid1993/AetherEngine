@@ -32,7 +32,11 @@ extension AetherEngine {
     ///
     /// Without a clock step (`behindClockStep` false) only a stream of the played one's language takes
     /// over, and the session is not given back: the played stream may be back in a moment.
-    func handleLiveAudioLost(delivering: [Int32], behindClockStep: Bool, host: SoftwarePlaybackHost) {
+    ///
+    /// Requests for a fresh session are kept apart as on the native path (`LiveAudioLossSpacing`). When one is not
+    /// due yet, this returns the seconds after which to call again, and the picture goes on until then.
+    @discardableResult
+    func handleLiveAudioLost(delivering: [Int32], behindClockStep: Bool, host: SoftwarePlaybackHost) -> Double? {
         // A stream the source added after the open becomes a track of the session when it is needed.
         let known = Set(audioTracks.map(\.id))
         audioTracks += host.liveAudioTrackInfos.filter { !known.contains($0.id) && delivering.contains(Int32($0.id)) }
@@ -46,6 +50,8 @@ extension AetherEngine {
                 category: .engine)
             selectAudioTrack(index: next)
         } else if behindClockStep {
+            let wait = liveAudioLossSpacing.secondsUntilMayAsk()
+            guard wait == 0 else { return wait }
             let refusals = delivering
                 .map { "stream \($0): \(host.liveAudioSwitchRefusalReason(to: $0) ?? "not a track of this session")" }
                 .joined(separator: "; ")
@@ -53,7 +59,9 @@ extension AetherEngine {
                 "[AetherEngine] live audio stream \(active?.id ?? -1) ended and the sound is on a stream "
                 + "this session cannot take in place (\(refusals)); publishing liveSourceReset to host",
                 category: .engine)
+            liveAudioLossSpacing.noteAsked()
             liveSourceReset.send()
         }
+        return nil
     }
 }
