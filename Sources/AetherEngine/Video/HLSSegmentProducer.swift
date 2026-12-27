@@ -396,9 +396,12 @@ final class HLSSegmentProducer: @unchecked Sendable {
         // is not lifted by 2^33 the way the streams read before it are, so the same clock can read one wrap
         // apart in the two streams.
         let wrap = av_rescale_q(mpegTSWrapTicks, AVRational(num: 1, den: 90_000), audioTimeBase)
+        // One wrap apart they still read next to each other. `tolerance` is half the step, which can be hours: with
+        // the picture still before the step, a program on a higher clock came within that and landed minutes off.
+        let acrossTolerance = min(tolerance, Int64(discontinuityThresholdSeconds * Double(audioTimeBase.den) / Double(audioTimeBase.num)))
         for candidate in [shift, SourceTimestampBounds.difference(shift, wrap), SourceTimestampBounds.sum(shift, wrap)] {
             let sound = SourceTimestampBounds.difference(audioDts, candidate)
-            if abs(SourceTimestampBounds.difference(sound, picture)) < tolerance { return candidate }
+            if abs(SourceTimestampBounds.difference(sound, picture)) < (candidate == shift ? tolerance : acrossTolerance) { return candidate }
             if !acrossWrap { break }
         }
         return nil

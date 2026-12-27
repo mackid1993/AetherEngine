@@ -201,4 +201,19 @@ struct LiveClockRestartTests {
         #expect(shift(true) == wrap - 15_675_000)
         #expect(shift(false) == nil)
     }
+
+    @Test("sound that is first across a step to a higher clock waits for the picture")
+    func soundFirstOntoAHigherClock() {
+        let tb = AVRational(num: 1, den: 90_000)
+        // The picture is at the end of a program libavformat lifted by one wrap. The next one starts at 1321 s.
+        let step = Double(118_924_080 - 8_597_258_672) / 90_000
+        #expect(HLSSegmentProducer.sharedClockAudioShift(
+            audioDts: 118_924_080, videoShift: 8_566_661_636, lastVideoSourceDts: 8_597_258_451, videoTimeBase: tb, audioTimeBase: tb,
+            toleranceSeconds: HLSSegmentProducer.sharedClockToleranceSeconds(audioStepSeconds: step)) == nil)
+        // The step back when libavformat ends its correction is one wrap exactly, and needs no picture.
+        let wrap: Int64 = 8_589_934_592
+        #expect(HLSSegmentProducer.sharedClockAudioShift(
+            audioDts: 3_990_000, videoShift: 8_587_170_205, lastVideoSourceDts: wrap + 3_988_000, videoTimeBase: tb, audioTimeBase: tb,
+            toleranceSeconds: HLSSegmentProducer.sharedClockToleranceSeconds(audioStepSeconds: -95_443.7)) == 8_587_170_205 - wrap)
+    }
 }
