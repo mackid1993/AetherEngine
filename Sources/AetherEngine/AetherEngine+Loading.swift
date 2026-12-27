@@ -2871,6 +2871,10 @@ extension AetherEngine {
             softwareOnlyForUpscale: sourceSoftwareOnlyForUpscale,
             softwareOnlyForVideoProcessing: sourceSoftwareOnlyForVideoProcessing,
             softwareOnlyForEightBitPQ: sourceSoftwareOnlyForEightBitPQ)
+        host.onLiveAudioLost = { [weak self, weak host] delivering, behindClockStep in
+            guard let self, let host, self.softwareHost === host else { return }
+            self.handleLiveAudioLost(delivering: delivering, behindClockStep: behindClockStep, host: host)
+        }
         // A retired host's queued detection must not reach the next session's HDR10+ latch or route format.
         host.onFirstHDR10PlusDetected = { [weak self, weak host] in
             Task { @MainActor in

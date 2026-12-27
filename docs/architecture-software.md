@@ -745,6 +745,19 @@ Live sources, and VOD sources that cannot seek, jump their timestamps at program
 
 **A short jump over an intact stream flushes nothing.** Behind a jump of 10 s or more comes other media. A shorter jump of the picture is either the source's clock stepping under a program that carries on, or media that was lost. Flushing at the first cost the pictures up to the next keyframe for nothing: 1.3 s without a picture at a 5 s step, measured. Lost media leaves the demuxer's mark on the packet it was cut in, so the decoders are flushed at a short jump only when a damaged video packet was read within 1 s before it (`Seam.flushesDecoders`).
 
+### A played audio stream that is absent after a clock step
+
+Behind a clock restart the next program can leave the played audio stream out while another one carries the sound. `LiveAudioWatch` notices that in both read loops. It is fed times that are already folded, so the restart itself does not read as silence.
+
+- The played stream counts as gone after `LiveAudioWatch.silenceSeconds` of video without a packet of it, while another audio stream delivered `deliveringPackets` packets.
+- The read loops run ahead of the playhead, so the engine acts when the playhead gets there. What was read of the old stream plays out first, and a stream that comes back before then calls it off.
+- A track the session keeps takes over in place through `selectAudioTrack`: one the DVR ring stores, or one in the backlog of the loop without a ring. The same language goes first, then the same codec and channel count. `activeAudioTrackIndex` moves with it.
+- Without a clock step the played stream is only pausing. Then only a track of its language takes over, and the session is never given back.
+- A stream that first appears behind the restart is kept from its first packet on (`lateAudioTimeBase`), in both loops, and taken in place like any other. It joins `audioTracks` when the session moves to it. A fresh load would be no answer: its connection can start before the restart, bind the old stream and lose it again.
+- libavformat corrects the 33-bit wrap per stream, so such a stream reads one wrap below the picture. The fold of the kept tracks takes that into account (`offsetOnSharedClock`), and a track that starts to play brings its own fold along (`LiveAlternateFolds.swap`).
+- When no stream can be taken in place, the engine publishes `liveSourceReset` for a fresh load.
+- Before, the session played on without sound. With a ring, its clock also stopped where the old stream ended and never started again.
+
 ### Software live replay admission and recovery
 
 After a reconnect, a live source can send packets again that the engine already has (a replay). The replay guard catches them. `LiveReplayPacketReader` runs the same `LivePacketReplayGuard` before recording, clock-discontinuity folding and the ring append. Both the DVR reader and the live combined loop use it.
