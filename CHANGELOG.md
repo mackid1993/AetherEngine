@@ -156,6 +156,9 @@ The next release is a major (8.0.0), because an app that lists FFmpegBuild itsel
   the track the session opened with. When that one was gone, a repeat never ended for it and every packet was held for
   minutes. When it was only not the played one, the played track's repeat passed. The guard now goes by the picture then,
   and the repeat is taken out of every audio track.
+- **Bridged sound no longer falls further behind at every live discontinuity (native path).** When sound the engine
+  encodes again had to skip ahead at a discontinuity, the skip was applied again at each one that followed. A channel
+  with MPEG-1 Layer II or HE-AAC sound lost a little sync at every program change.
 - **A software live session that opens just before the source's 33-bit wrap plays at normal speed.** Within a minute
   of the wrap, libavformat presents the source's times as negative. The software clock stayed at zero, every sample was
   late on arrival, and the session raced through its first seconds with the sound cut up. On a live source the clock is
