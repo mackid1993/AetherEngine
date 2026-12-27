@@ -206,9 +206,10 @@ struct SoftwareLiveAudioHandoverTests {
             return calls < 3 ? 0.05 : nil
         }
         host.handleLiveAudioWatch(.lost(atSeconds: 0, delivering: [7], behindClockStep: true))
-        try await waitFor { calls == 3 }
-        try await Task.sleep(nanoseconds: 200_000_000)
+        // The task ends by itself once a request went through, so nothing can ask after it.
+        await (try #require(host.liveAudioLossTask)).value
         #expect(calls == 3)
+        #expect(host.liveAudioLossTask == nil)
 
         calls = 0
         host.onLiveAudioLost = { _, _ in
@@ -216,10 +217,12 @@ struct SoftwareLiveAudioHandoverTests {
             return 0.3
         }
         host.handleLiveAudioWatch(.lost(atSeconds: 0, delivering: [7], behindClockStep: true))
+        let waiting = try #require(host.liveAudioLossTask)
         try await waitFor { calls == 1 }
         host.handleLiveAudioWatch(.resumed)
-        try await Task.sleep(nanoseconds: 600_000_000)
+        await waiting.value
         #expect(calls == 1)
+        #expect(host.liveAudioLossTask == nil)
     }
 
     @Test("waiting to ask again does not keep a closed session")
