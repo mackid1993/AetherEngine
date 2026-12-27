@@ -177,4 +177,76 @@ struct SoftwareLiveAudioHandoverTests {
         #expect(!fromTheStart.contains(try #require(found.first)))
         #expect(demuxer.audioTrackInfos().contains { Int32($0.id) == found.first })
     }
+
+    @Test("requests for a fresh session over lost sound are kept apart, and a refused one says when to ask again")
+    @MainActor
+    func requestsAreSpaced() throws {
+        let engine = try AetherEngine()
+        defer { engine.stop() }
+        let host = SoftwarePlaybackHost()
+        var requests = 0
+        let subscription = engine.liveSourceReset.sink { _ in requests += 1 }
+        defer { subscription.cancel() }
+        #expect(engine.handleLiveAudioLost(delivering: [7], behindClockStep: true, host: host) == nil)
+        #expect(requests == 1)
+        let wait = try #require(engine.handleLiveAudioLost(delivering: [7], behindClockStep: true, host: host))
+        #expect(wait > 0 && wait <= LiveAudioLossSpacing.seconds)
+        #expect(requests == 1)
+        // Without a clock step the session is not given back, so there is nothing to ask for again.
+        #expect(engine.handleLiveAudioLost(delivering: [7], behindClockStep: false, host: host) == nil)
+    }
+
+    @Test("a refused request is made again, until the stream is back")
+    @MainActor
+    func refusedRequestIsRepeated() async throws {
+        let host = SoftwarePlaybackHost()
+        var calls = 0
+        host.onLiveAudioLost = { _, _ in
+            calls += 1
+            return calls < 3 ? 0.05 : nil
+        }
+        host.handleLiveAudioWatch(.lost(atSeconds: 0, delivering: [7], behindClockStep: true))
+        try await waitFor { calls == 3 }
+        try await Task.sleep(nanoseconds: 200_000_000)
+        #expect(calls == 3)
+
+        calls = 0
+        host.onLiveAudioLost = { _, _ in
+            calls += 1
+            return 0.3
+        }
+        host.handleLiveAudioWatch(.lost(atSeconds: 0, delivering: [7], behindClockStep: true))
+        try await waitFor { calls == 1 }
+        host.handleLiveAudioWatch(.resumed)
+        try await Task.sleep(nanoseconds: 600_000_000)
+        #expect(calls == 1)
+    }
+
+    @Test("waiting to ask again does not keep a closed session")
+    @MainActor
+    func waitingKeepsNothing() async throws {
+        var host: SoftwarePlaybackHost? = SoftwarePlaybackHost()
+        weak let released = host
+        var calls = 0
+        host?.onLiveAudioLost = { _, _ in
+            calls += 1
+            return 20
+        }
+        host?.handleLiveAudioWatch(.lost(atSeconds: 0, delivering: [7], behindClockStep: true))
+        try await waitFor { calls == 1 }
+        host = nil
+        try await waitFor { released == nil }
+        #expect(released == nil)
+    }
+
+    @Test("the spacing says how long is left")
+    func spacing() {
+        let spacing = LiveAudioLossSpacing()
+        #expect(spacing.secondsUntilMayAsk(now: 100) == 0)
+        spacing.noteAsked(now: 100)
+        #expect(spacing.secondsUntilMayAsk(now: 105) == LiveAudioLossSpacing.seconds - 5)
+        #expect(!spacing.mayAsk(now: 105))
+        #expect(spacing.secondsUntilMayAsk(now: 100 + LiveAudioLossSpacing.seconds) == 0)
+        #expect(spacing.mayAsk(now: 100 + LiveAudioLossSpacing.seconds))
+    }
 }
