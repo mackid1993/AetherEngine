@@ -105,6 +105,10 @@ The next release is a major (8.0.0), because an app that lists FFmpegBuild itsel
   the same format that carries on, bridged tracks included. When no stream fits, it asks the host for a fresh session
   through `liveSourceReset`. See [formats.md › Discontinuities in a live MPEG-TS
   source](docs/formats.md#discontinuities-in-a-live-mpeg-ts-source).
+- **Sound that starts late after a live clock restart stays in sync (native path).** When the new program's sound began
+  seconds after its picture, the native path placed the first audio packet on the restart itself, and the sound played
+  ahead of the picture by that wait for the rest of the session. The audio track now moves by exactly what the picture
+  moved by.
 - **tvOS: a paused session kept through a suspension finds its loopback server again (follow-up to AE#1373, by @Enf0).**
   With `retainsVideoPipelineWhenBackgrounded` the player came back to a port that refused every connection (`-1004`),
   because the check on return to the foreground only ran on iOS. The picture stood still until the stall recovery
