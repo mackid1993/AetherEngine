@@ -37,22 +37,52 @@ struct LiveAudioStreamHandoverTests {
         #expect(!HLSSegmentProducer.audioStreamsShareFormat(bound, twin, comparingBitRate: true))
     }
 
-    @Test("a stream that played beside the bound one takes over only after seconds of delivering alone")
+    @Test("a stream beside the bound one takes over only behind a clock step, after seconds of delivering alone")
     func besideStreamWaitsForTheBoundOne() {
+        func decision(silent: Double, packets: Int, secondChoice: Bool = false, behindStep: Bool = true) -> Bool {
+            HLSSegmentProducer.audioFollowBesideDecision(boundSilentSeconds: silent, packetsSinceBound: packets,
+                                                         isSecondChoice: secondChoice, boundBehindClockStep: behindStep)
+        }
         // Both streams come back together after 10 s without sound: the other one's first packet is not a hand-over.
-        #expect(!HLSSegmentProducer.audioFollowBesideDecision(boundSilentSeconds: 10.1, packetsSinceBound: 1))
-        #expect(!HLSSegmentProducer.audioFollowBesideDecision(boundSilentSeconds: 2.0, packetsSinceBound: 90))
-        #expect(HLSSegmentProducer.audioFollowBesideDecision(boundSilentSeconds: 3.1, packetsSinceBound: 140))
+        #expect(!decision(silent: 10.1, packets: 1))
+        #expect(!decision(silent: 2.0, packets: 90))
+        #expect(decision(silent: 3.1, packets: 140))
+        // Without a step the bound stream is only pausing, whatever the other one is.
+        #expect(!decision(silent: 30, packets: 900, behindStep: false))
+        #expect(!decision(silent: 30, packets: 900, secondChoice: true, behindStep: false))
+        // Another language or an audio description lets a better one go first.
+        #expect(!decision(silent: 3.5, packets: 160, secondChoice: true))
+        #expect(decision(silent: 4.1, packets: 190, secondChoice: true))
     }
 
-    @Test("a stream in another language takes over only behind a clock step the bound one did not follow")
-    func otherLanguageNeedsAClockStep() {
-        #expect(!HLSSegmentProducer.audioFollowBesideDecision(
-            boundSilentSeconds: 30, packetsSinceBound: 900, otherLanguage: true, boundBehindClockStep: false))
-        #expect(!HLSSegmentProducer.audioFollowBesideDecision(
-            boundSilentSeconds: 3.5, packetsSinceBound: 160, otherLanguage: true, boundBehindClockStep: true))
-        #expect(HLSSegmentProducer.audioFollowBesideDecision(
-            boundSilentSeconds: 4.1, packetsSinceBound: 190, otherLanguage: true, boundBehindClockStep: true))
+    @Test("the track goes back to the chosen stream when it delivers steadily or followed a step the stand-in did not")
+    func returnToTheChosenStream() {
+        #expect(!HLSSegmentProducer.audioReturnDecision(chosenPackets: 20, packetsSinceBound: 1, boundBehindClockStep: false))
+        #expect(!HLSSegmentProducer.audioReturnDecision(chosenPackets: 20, packetsSinceBound: 20, boundBehindClockStep: false))
+        #expect(HLSSegmentProducer.audioReturnDecision(chosenPackets: 48, packetsSinceBound: 1, boundBehindClockStep: false))
+        #expect(HLSSegmentProducer.audioReturnDecision(chosenPackets: 8, packetsSinceBound: 8, boundBehindClockStep: true))
+        #expect(!HLSSegmentProducer.audioReturnDecision(chosenPackets: 7, packetsSinceBound: 7, boundBehindClockStep: true))
+    }
+
+    @Test("a stream that stands in is published, and the choice is kept beside it")
+    @MainActor
+    func standInKeepsTheChoice() throws {
+        let engine = try AetherEngine()
+        defer { engine.stop() }
+        func track(_ id: Int) -> TrackInfo {
+            TrackInfo(id: id, name: "a\(id)", codec: "aac", language: nil, channels: 2, isDefault: id == 1)
+        }
+        engine.audioTracks = [track(1), track(2)]
+        engine.activeAudioTrackIndex = 2
+        engine.noteLiveAudioStreamChanged(to: 5, chosen: 2, tracks: [track(1), track(2), track(5)])
+        #expect(engine.activeAudioTrackIndex == 5)
+        #expect(engine.audioTracks.map(\.id) == [1, 2, 5])
+        #expect(engine.chosenAudioTrackIndex == 2)
+        // A rebuild meanwhile opens the choice.
+        #expect(engine.consumeReloadSelection().audioTrackIndex == 2)
+        engine.noteLiveAudioStreamChanged(to: 2, chosen: 2, tracks: [])
+        #expect(engine.activeAudioTrackIndex == 2)
+        #expect(engine.liveAudioStandInFor == nil)
     }
 
     @Test("the pump gives the session back only when the bound stream is gone and sound exists elsewhere")

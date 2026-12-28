@@ -8,8 +8,9 @@ import Foundation
 /// guard in `docs/api.md`, the retune request). So the engine remembers across its sessions when it
 /// last asked, and a session that loses its sound again keeps the picture running until it may ask.
 final class LiveAudioLossSpacing: @unchecked Sendable {
-    /// The spacing the reference host uses (`Examples/LiveHost`).
-    static let seconds = 20.0
+    /// Hosts refuse a retune that comes less than 20 s after the last one (`Examples/LiveHost`), and they start
+    /// counting later than the engine does.
+    static let seconds = 25.0
 
     private let lock = NSLock()
     private var askedAt: Double?

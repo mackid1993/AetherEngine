@@ -984,6 +984,11 @@ public final class HLSVideoEngine: @unchecked Sendable {
     var onLiveSourceReset: (@Sendable () -> Void)?
     /// Shared by the sessions of one engine. Set by the engine before `start()`.
     var audioLossSpacing = LiveAudioLossSpacing()
+    /// The live audio track moved to `stream` without a pick, or back to `chosen`. `tracks` are the source's audio
+    /// tracks as they are now. Set by the engine before the start.
+    var onLiveAudioStreamChanged: (@Sendable (_ stream: Int32, _ chosen: Int32, _ tracks: [TrackInfo]) -> Void)?
+    private let liveAudioStandInLock = NSLock()
+    private var liveAudioStandIn: Int32?
     var onLiveSourceReplayExhausted: (@Sendable () -> Void)?
     /// A fresh source may change format; the owner ends the old recording before that seam.
     var onLiveSourceReopening: (@Sendable () -> Void)?
@@ -4936,6 +4941,16 @@ public final class HLSVideoEngine: @unchecked Sendable {
         prod.jocObjectsProbe = jocObjectsProbe
         prod.sourceAnnouncesDiscontinuities = liveSourceAnnouncesDiscontinuities
         prod.audioLossSpacing = audioLossSpacing
+        // A new producer starts on the chosen stream again.
+        if liveAudioStandInLock.withLock({ defer { liveAudioStandIn = nil }; return liveAudioStandIn != nil }) {
+            prod.chosenAudioWasAbsent = true
+            onLiveAudioStreamChanged?(activeAudioSourceStreamIndex, activeAudioSourceStreamIndex, [])
+        }
+        prod.onLiveAudioStreamChanged = { [weak self, weak prod] stream, chosen in
+            guard let self, let prod, self.isInstalledProducer(producerEpoch) else { return }
+            self.liveAudioStandInLock.withLock { self.liveAudioStandIn = stream == chosen ? nil : stream }
+            self.onLiveAudioStreamChanged?(stream, chosen, prod.sourceAudioTracks)
+        }
         if liveStallClocksLifted { prod.sourceStarvationTimeoutSeconds = 600 }
         prod.onFirstHDR10PlusDetected = { [weak self] in
             self?.notifyHDR10PlusOnce()

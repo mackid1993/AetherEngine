@@ -805,6 +805,8 @@ final class SoftwarePlaybackHost {
         // A loss that waits for the playhead was the outgoing track's.
         liveAudioLossTask?.cancel()
         liveAudioLossTask = nil
+        liveAudioReturnTask?.cancel()
+        liveAudioReturnTask = nil
         outgoing?.close()
         if dvrRing == nil {
             directLiveReadAhead?.packets.wakeConsumer()
@@ -888,11 +890,13 @@ final class SoftwarePlaybackHost {
     /// Called on the main actor in place of the end of media when `liveSourceEndedAtSeam` is true.
     var onLiveSourceSeam: (() -> Void)?
     nonisolated let liveReplayContext = LiveReplayContext()
-    /// The played live audio stream stopped arriving while the listed streams carry on, behind a clock
-    /// step of the source or not. The engine moves the session to one of them, or gives it back to the
-    /// host for a fresh open. Returns the seconds after which to call it again when it is too early for that.
-    /// Set by the engine before `load()`.
-    var onLiveAudioLost: (([Int32], Bool) -> Double?)?
+    /// The played live audio stream is absent behind a clock step of the source while the listed streams carry on.
+    /// The engine moves the session to one of them, or gives it back to the host for a fresh open. Returns the
+    /// seconds after which to call it again when it is too early for that. Set by the engine before `load()`.
+    var onLiveAudioLost: (([Int32]) -> Double?)?
+    /// The chosen audio stream delivers steadily again while another one stands in for it, and the playhead is
+    /// where it does. Set by the engine before `load()`.
+    var onChosenLiveAudioBack: (() -> Void)?
 
     /// The read loops keep an audio stream the source added after the open from its first packet on, so
     /// a pick can switch to it in place like to one that was there from the start.
@@ -905,31 +909,58 @@ final class SoftwarePlaybackHost {
     var liveAudioTrackInfos: [TrackInfo] { demuxer?.audioTrackInfos() ?? [] }
     private(set) var liveAudioLossTask: Task<Void, Never>?
 
-    /// The read loops run ahead of the playhead, so a loss is acted on when the playhead gets there:
-    /// what was read of the old stream plays out first, and a stream that comes back before then calls
-    /// it off.
+    private(set) var liveAudioReturnTask: Task<Void, Never>?
+
+    /// The read loops run ahead of the playhead, so an event is acted on when the playhead gets there: what was
+    /// read of the old stream plays out first, and a stream that comes back before then calls it off.
     func handleLiveAudioWatch(_ event: LiveAudioWatch.Event) {
-        liveAudioLossTask?.cancel()
-        liveAudioLossTask = nil
-        guard case .lost(let sourceSeconds, let delivering, let behindClockStep) = event else { return }
-        liveAudioLossTask = Task { @MainActor [weak self] in
-            while true {
-                guard let self, !Task.isCancelled, !self.stopRequested else { return }
-                let target = self.liveSessionSeconds(forSource: sourceSeconds) ?? sourceSeconds
-                if LiveAudioWatch.playheadReached(lossAtSeconds: target, currentSeconds: self.currentTime) { break }
-                do { try await Task.sleep(nanoseconds: 200_000_000) } catch { return }
+        switch event {
+        case .lost(let sourceSeconds, let delivering):
+            liveAudioLossTask?.cancel()
+            // The stand-in is gone. When the chosen stream delivers, it is among the others.
+            liveAudioReturnTask?.cancel()
+            liveAudioReturnTask = nil
+            liveAudioLossTask = Task { @MainActor [weak self] in
+                guard await Self.playhead(of: { self }, reaches: sourceSeconds, early: LiveAudioWatch.actEarlySeconds),
+                      let played = self?.audioStreamIndex else { return }
+                EngineLog.emit(
+                    "[SWHost] played audio stream \(played) stopped arriving while stream(s) "
+                    + "\(delivering) carry on: asking for another track instead of playing on silent",
+                    category: .swPlayback)
+                // `self` stays weak: the wait can be 25 s, and the session may be closed meanwhile.
+                while let wait = self?.onLiveAudioLost?(delivering) ?? nil {
+                    do { try await Task.sleep(nanoseconds: UInt64(wait * 1_000_000_000)) } catch { return }
+                    guard !Task.isCancelled, self?.stopRequested == false else { return }
+                }
+                if !Task.isCancelled { self?.liveAudioLossTask = nil }
             }
-            guard !Task.isCancelled, let played = self?.audioStreamIndex, self?.stopRequested == false else { return }
-            EngineLog.emit(
-                "[SWHost] played audio stream \(played) stopped arriving while stream(s) "
-                + "\(delivering) carry on: asking for another track instead of playing on silent",
-                category: .swPlayback)
-            // `self` stays weak: the wait can be 20 s, and the session may be closed meanwhile.
-            while let wait = self?.onLiveAudioLost?(delivering, behindClockStep) ?? nil {
-                do { try await Task.sleep(nanoseconds: UInt64(wait * 1_000_000_000)) } catch { return }
-                guard !Task.isCancelled, self?.stopRequested == false else { return }
+        case .resumed:
+            liveAudioLossTask?.cancel()
+            liveAudioLossTask = nil
+        case .chosenIsBack(let sourceSeconds):
+            liveAudioReturnTask?.cancel()
+            liveAudioReturnTask = Task { @MainActor [weak self] in
+                guard await Self.playhead(of: { self }, reaches: sourceSeconds, early: 0) else { return }
+                self?.liveAudioReturnTask = nil
+                self?.onChosenLiveAudioBack?()
             }
-            if !Task.isCancelled { self?.liveAudioLossTask = nil }
+        case .chosenIsGone:
+            liveAudioReturnTask?.cancel()
+            liveAudioReturnTask = nil
+        }
+    }
+
+    /// Waits until the playhead has come to `sourceSeconds`, less `early`. False when the session stopped or the
+    /// wait was called off. The host is not kept while it waits.
+    private static func playhead(of host: @MainActor () -> SoftwarePlaybackHost?, reaches sourceSeconds: Double,
+                                 early: Double) async -> Bool {
+        while true {
+            do {
+                guard let host = host(), !Task.isCancelled, !host.stopRequested else { return false }
+                let target = host.liveSessionSeconds(forSource: sourceSeconds) ?? sourceSeconds
+                if host.currentTime >= target - early { return true }
+            }
+            do { try await Task.sleep(nanoseconds: 200_000_000) } catch { return false }
         }
     }
     /// `LoadOptions.liveEdgeCushionSeconds`. Set by the engine before `load()`.
@@ -3930,6 +3961,7 @@ final class SoftwarePlaybackHost {
         }
 
         let replayContext = liveReplayContext
+        replayContext.chosenAudioStream = aIdx
         if liveSession, let ring {
             let alternateAudio = Self.alternateAudioStreams(of: dem, reference: aIdx)
             let audioSelection = LiveAudioSelection(streamIndex: aIdx, decoder: aDec, timeBaseSeconds: aTbSec)
@@ -4422,7 +4454,7 @@ final class SoftwarePlaybackHost {
                 watchEvent = audioWatch.played(
                     atSeconds: packet.pointee.pts != Int64.min ? Double(packet.pointee.pts) * tbSec : .nan)
             } else if playedStream >= 0, streamIdx == audioStreamIndex || alternateAudioTb != nil {
-                audioWatch.other(streamIdx)
+                watchEvent = audioWatch.other(streamIdx, isChosen: streamIdx == replayContext.chosenAudioStream)
             }
             if let watchEvent { onAudioWatch(watchEvent) }
 
@@ -5880,7 +5912,10 @@ final class SoftwarePlaybackHost {
                     alternateAudioStreams[streamIdx] = timeBase
                     onLateAudioStream(streamIdx, timeBase)
                 }
-                if streamIdx != audioStreamIndex, alternateAudioStreams[streamIdx] != nil { audioWatch.other(streamIdx) }
+                if streamIdx != audioStreamIndex, alternateAudioStreams[streamIdx] != nil,
+                   let event = audioWatch.other(streamIdx, isChosen: streamIdx == replayContext.chosenAudioStream) {
+                    onAudioWatch(event)
+                }
             }
 
             if isLive {
